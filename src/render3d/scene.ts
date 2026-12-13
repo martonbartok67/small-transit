@@ -64,7 +64,6 @@ import {
   farmFields,
   ballastTexture,
   detailTexture,
-  facadeTextures,
   groundTexture,
   puffTexture,
   railTexture,
@@ -240,7 +239,6 @@ export class Renderer3D {
     ballast: ballastTexture(),
     puff: puffTexture(),
     water: waterNormalTexture(),
-    facades: [facadeTextures(1), facadeTextures(3)],
   };
   private glass = new MeshStandardMaterial({ color: 0x2b3a48, roughness: 0.15, metalness: 0.6, emissive: 0xffc977, emissiveIntensity: 0 });
 
@@ -264,6 +262,8 @@ export class Renderer3D {
   private lineKey = '';
   private lineGroup = new Group();
   private treeKey = '';
+  /** Ground taken by track, roads and stops, for hiding trees. */
+  private blocked: ((x: number, y: number) => boolean) | null = null;
   /** Street, road and track centre lines, for lining stops up with what they stand on. */
   private guides: { ax: number; ay: number; bx: number; by: number; kind: 'street' | 'road' | 'rail' }[] = [];
   private guideKey = '';
@@ -407,7 +407,8 @@ export class Renderer3D {
     this.houseKey = key;
     const hf = this.hf!;
     if (this.buildings) dispose(this.buildings.group);
-    this.buildings = buildingMeshes(world.houses, hf, this.tex.facades);
+    this.buildings = buildingMeshes(world.houses, hf);
+    if (this.blocked) this.buildings.clear(this.blocked);
     this.scene.add(this.buildings.group);
     if (this.streets) dispose(this.streets);
     const segs = streetSegments(world);
@@ -646,7 +647,9 @@ export class Renderer3D {
       for (const p of resample(w.path, 10)) mark(p.x, p.y, r);
     }
     for (const s of world.stops) mark(s.pos.x, s.pos.y, s.mode === 'rail' ? 64 : 24);
-    this.trees.clear((x, y) => cells.has(Math.floor(x / C) * 100_003 + Math.floor(y / C)));
+    this.blocked = (x, y) => cells.has(Math.floor(x / C) * 100_003 + Math.floor(y / C));
+    this.trees.clear(this.blocked);
+    this.buildings?.clear(this.blocked);
   }
 
   /** A see-through model of the stop about to be built, green where it can go and red where not. */

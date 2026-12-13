@@ -274,33 +274,167 @@ export function ballastTexture(): Texture {
  * House and office walls: white plaster (tinted per building) with window rows.
  * The second texture lights only the windows, for the evening glow.
  */
-export function facadeTextures(floors: number): { map: Texture; glow: Texture } {
-  const W = 64;
-  const H = 32 * floors;
+export type FacadeStyle = 'house' | 'brick' | 'stone' | 'glass' | 'store';
+export interface Facade {
+  map: Texture;
+  glow: Texture;
+}
+const facadeCache = new Map<string, Facade>();
+
+/**
+ * Building wall textures, one per style and floor count so windows keep their shape on any
+ * height. Colours are baked in light so a per-building tint can vary them. Lit windows go in
+ * `glow` for the night.
+ */
+export function facadeTexture(style: FacadeStyle, floors: number): Facade {
+  const key = `${style}:${floors}`;
+  const hit = facadeCache.get(key);
+  if (hit) return hit;
+  const W = 96;
+  const F = 48;
+  const H = F * floors;
   const [c, ctx] = canvas(W, H);
   const [g, gtx] = canvas(W, H);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, W, H);
-  gtx.fillStyle = '#000000';
+  gtx.fillStyle = '#000';
   gtx.fillRect(0, 0, W, H);
-  const r = rng(21 + floors);
-  for (let f = 0; f < floors; f++) {
-    for (let k = 0; k < 4; k++) {
-      const x = 6 + k * 15;
-      const y = f * 32 + 9;
-      ctx.fillStyle = '#4a5866';
-      ctx.fillRect(x, y, 9, 13);
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
-      ctx.fillRect(x, y, 9, 3);
-      const lit = r();
-      gtx.fillStyle = lit < 0.65 ? `rgba(255,${190 + Math.round(r() * 40)},${110 + Math.round(r() * 50)},1)` : '#000';
-      gtx.fillRect(x, y, 9, 13);
+  const r = rng(97 + floors * 13 + style.length * 7);
+  const warm = () => `rgb(255,${196 + Math.round(r() * 40)},${118 + Math.round(r() * 50)})`;
+  const glass = (x: number, y: number, w: number, h: number, lit: number) => {
+    const gr = ctx.createLinearGradient(x, y, x + w, y + h);
+    gr.addColorStop(0, '#5d7284');
+    gr.addColorStop(1, '#2c3946');
+    ctx.fillStyle = gr;
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
+    ctx.fillRect(x, y, w * 0.35, h);
+    if (r() < lit) {
+      gtx.fillStyle = warm();
+      gtx.fillRect(x, y, w, h);
+    }
+  };
+  if (style === 'house') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    // Faint siding lines.
+    ctx.fillStyle = 'rgba(0,0,0,0.045)';
+    for (let y = 3; y < H; y += 5) ctx.fillRect(0, y, W, 1);
+    for (let f = 0; f < floors; f++) {
+      for (const x of [16, 56]) {
+        const y = f * F + 13;
+        ctx.fillStyle = 'rgba(0,0,0,0.28)'; // shutters, a darker shade of the wall
+        ctx.fillRect(x - 7, y, 6, 22);
+        ctx.fillRect(x + 25, y, 6, 22);
+        ctx.fillStyle = '#fbfaf6';
+        ctx.fillRect(x - 2, y - 2, 28, 26);
+        glass(x, y, 24, 22, 0.6);
+        ctx.fillStyle = '#fbfaf6';
+        ctx.fillRect(x + 11, y, 2, 22);
+        ctx.fillRect(x, y + 10, 24, 2);
+        ctx.fillStyle = 'rgba(0,0,0,0.18)';
+        ctx.fillRect(x - 3, y + 24, 30, 2);
+      }
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.fillRect(0, H - 5, W, 5);
+  } else if (style === 'brick') {
+    ctx.fillStyle = '#b4644a';
+    ctx.fillRect(0, 0, W, H);
+    for (let y = 0; y < H; y += 4) {
+      ctx.fillStyle = 'rgba(255,240,225,0.16)';
+      ctx.fillRect(0, y, W, 1);
+      for (let x = (y / 4) % 2 ? 0 : 5; x < W; x += 10) ctx.fillRect(x, y, 1, 4);
+      ctx.fillStyle = `rgba(${r() < 0.5 ? '0,0,0' : '255,220,200'},${(r() * 0.06).toFixed(3)})`;
+      ctx.fillRect(0, y + 1, W, 3);
+    }
+    for (let f = 0; f < floors; f++) {
+      for (let k = 0; k < 4; k++) {
+        const x = 7 + k * 23;
+        const y = f * F + 12;
+        ctx.fillStyle = '#efe4cf';
+        ctx.fillRect(x - 2, y - 4, 16, 4); // lintel
+        ctx.fillRect(x - 2, y + 24, 16, 3); // sill
+        glass(x, y, 12, 24, 0.55);
+        ctx.fillStyle = '#efe4cf';
+        ctx.fillRect(x, y + 11, 12, 2);
+      }
+      ctx.fillStyle = 'rgba(255,240,220,0.25)';
+      ctx.fillRect(0, f * F, W, 2);
+    }
+    ctx.fillStyle = '#e8dcc6';
+    ctx.fillRect(0, 0, W, 5); // cornice
+  } else if (style === 'stone') {
+    ctx.fillStyle = '#ece2cd';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(0,0,0,0.05)';
+    for (let y = 0; y < H; y += 8) ctx.fillRect(0, y, W, 1);
+    for (let f = 0; f < floors; f++) {
+      for (let k = 0; k < 3; k++) {
+        const x = 9 + k * 30;
+        const y = f * F + 10;
+        ctx.fillStyle = 'rgba(0,0,0,0.1)';
+        ctx.fillRect(x - 3, y - 3, 24, 34);
+        glass(x, y, 18, 28, 0.5);
+        ctx.fillStyle = '#f6f0e2';
+        ctx.fillRect(x + 8, y, 2, 28);
+      }
+      ctx.fillStyle = 'rgba(0,0,0,0.12)';
+      ctx.fillRect(0, f * F + 44, W, 3); // floor band
+    }
+    ctx.fillStyle = '#f7f1e3';
+    ctx.fillRect(0, 0, W, 6);
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.fillRect(0, 6, W, 2);
+  } else if (style === 'glass') {
+    ctx.fillStyle = '#7d98ad';
+    ctx.fillRect(0, 0, W, H);
+    for (let f = 0; f < floors; f++) {
+      for (let k = 0; k < 6; k++) {
+        const x = k * 16;
+        const y = f * F;
+        const gr = ctx.createLinearGradient(0, y, 0, y + F);
+        gr.addColorStop(0, '#a9c3d4');
+        gr.addColorStop(1, '#5f7c93');
+        ctx.fillStyle = gr;
+        ctx.fillRect(x + 1, y + 6, 14, F - 7);
+        if (r() < 0.6) {
+          gtx.fillStyle = r() < 0.7 ? warm() : 'rgb(210,230,255)';
+          gtx.fillRect(x + 1, y + 6, 14, F - 7);
+        }
+      }
+      ctx.fillStyle = '#d4dde3';
+      ctx.fillRect(0, f * F, W, 5); // slab edge
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    ctx.lineTo(W * 0.5, 0);
+    ctx.lineTo(W * 0.75, 0);
+    ctx.lineTo(W * 0.25, H);
+    ctx.fill();
+  } else {
+    // Shop fronts: a sign band over big lit windows.
+    ctx.fillStyle = '#3a3f44';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 2, W, 11);
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    for (let x = 8; x < W - 8; x += 9) ctx.fillRect(x, 6, 5, 3);
+    for (let k = 0; k < 3; k++) {
+      const x = 4 + k * 31;
+      const gr = ctx.createLinearGradient(0, 16, 0, H);
+      gr.addColorStop(0, '#8fa6b6');
+      gr.addColorStop(1, '#465867');
+      ctx.fillStyle = gr;
+      ctx.fillRect(x, 17, 26, H - 19);
+      gtx.fillStyle = warm();
+      gtx.fillRect(x, 17, 26, H - 19);
+      gtx.fillStyle = 'rgb(255,250,235)';
+      gtx.fillRect(x - 3, 2, 31, 11);
     }
   }
-  // A darker plinth along the bottom.
-  ctx.fillStyle = 'rgba(0,0,0,0.18)';
-  ctx.fillRect(0, H - 4, W, 4);
-  return { map: tex(c, true), glow: tex(g, true) };
+  const f: Facade = { map: tex(c, true), glow: tex(g, true) };
+  facadeCache.set(key, f);
+  return f;
 }
 
 /** Soft round puff for smoke and steam. */

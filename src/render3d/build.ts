@@ -28,6 +28,7 @@ import { dist, distToSegment, pointInPolygon, type Vec2 } from '../sim/geom';
 import type { House, IndustryKind } from '../sim/types';
 import type { World } from '../sim/world';
 import { MARGIN, WATER_Y, type HeightField } from './height';
+import { facadeTexture, type FacadeStyle } from './textures';
 
 const mat = (color: string | number, extra: Partial<ConstructorParameters<typeof MeshStandardMaterial>[0]> = {}) =>
   new MeshStandardMaterial({ color, roughness: 0.85, metalness: 0, ...extra });
@@ -404,73 +405,240 @@ function gableGeometry(): BufferGeometry {
   return g;
 }
 
+/** A hipped roof: ridge along x, sloping on all four sides, unit size, base at y = 0. */
+function hipGeometry(): BufferGeometry {
+  const r = 0.28;
+  const A = [-0.5, 0, 0.5], B = [0.5, 0, 0.5], C = [0.5, 0, -0.5], D = [-0.5, 0, -0.5];
+  const P = [-0.5 + r, 1, 0], Q = [0.5 - r, 1, 0];
+  const tri = (...p: number[][]) => p.flat();
+  const v = [...tri(A, B, Q), ...tri(A, Q, P), ...tri(C, D, P), ...tri(C, P, Q), ...tri(B, C, Q), ...tri(D, A, P)];
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(v, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
 export interface BuildingSet {
   group: Group;
   /** Materials whose windows glow at night. */
   glow: MeshStandardMaterial[];
+  /** Hide garden trees that new track, roads or stops now cover. */
+  clear(blocked: (x: number, y: number) => boolean): void;
 }
 
-const WALLS = ['#efe6d6', '#e6d7bf', '#f3eee4', '#dcc9ad', '#e9dccb'].map((c) => new Color(c));
+/** Collects instances per (geometry, material) and builds one InstancedMesh for each. */
+class Batch {
+  private sets = new Map<string, { geo: BufferGeometry; mat: Material; m: Matrix4[]; c: Color[] }>();
+  private q = new Quaternion();
+  private m4 = new Matrix4();
+  add(key: string, geo: BufferGeometry, mat: Material, pos: Vector3, yaw: number, scale: Vector3, color: Color): void {
+    let s = this.sets.get(key);
+    if (!s) this.sets.set(key, (s = { geo, mat, m: [], c: [] }));
+    this.q.setFromAxisAngle(UP, yaw);
+    s.m.push(this.m4.compose(pos, this.q, scale).clone());
+    s.c.push(color.clone());
+  }
+  build(group: Group): Map<string, InstancedMesh> {
+    const out = new Map<string, InstancedMesh>();
+    for (const [k, s] of this.sets) {
+      const mesh = new InstancedMesh(s.geo, s.mat, s.m.length);
+      s.m.forEach((m, i) => {
+        mesh.setMatrixAt(i, m);
+        mesh.setColorAt(i, s.c[i]);
+      });
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      out.set(k, mesh);
+    }
+    return out;
+  }
+}
+const UP = new Vector3(0, 1, 0);
 
-/** Houses with pitched roofs and downtown blocks with flat roofs, as instanced meshes. */
-export function buildingMeshes(houses: House[], hf: HeightField, facades: { map: Texture; glow: Texture }[]): BuildingSet {
+const HOUSE_WALLS = ['#f1e8d8', '#e6d2b0', '#f6f3ec', '#cfd8bd', '#cbd9e2', '#ecccbf', '#f2e2a6', '#d9c3a5', '#b9684d'].map((c) => new Color(c));
+const HOUSE_ROOFS = ['#b85a3a', '#8e5a43', '#646c77', '#4b5159', '#c49a62', '#7b4134'].map((c) => new Color(c));
+const DOORS = ['#5b3a29', '#2f4f6f', '#7a2e2e', '#2e5d3a', '#3b3b3b'].map((c) => new Color(c));
+const AWNINGS = ['#c0392b', '#2e7d6b', '#d9952b', '#35508a', '#7b4b8a', '#3f7f3f'].map((c) => new Color(c));
+const SIGNS = ['#f4d35e', '#ee964b', '#f95738', '#7cc6fe', '#a3d977', '#ffffff'].map((c) => new Color(c));
+const GARDEN = ['#4f7d3a', '#5f8c40', '#3f6c34', '#6d9446'].map((c) => new Color(c));
+
+/** A stable pseudo-random number in 0..1 for a house and a purpose. */
+const hash = (x: number, y: number, k: number) => {
+  const n = Math.sin(x * 12.9898 + y * 78.233 + k * 37.719) * 43758.5453;
+  return n - Math.floor(n);
+};
+
+/** Which way a house on the lot grid faces: toward its nearest street. */
+function frontOf(p: Vec2): { x: number; y: number } {
+  const n = CONFIG.streetEvery;
+  const gx = (((Math.round(p.x / CONFIG.lot) % n) + n) % n) as number;
+  const gy = (((Math.round(p.y / CONFIG.lot) % n) + n) % n) as number;
+  const dx = Math.min(gx, n - gx);
+  const dy = Math.min(gy, n - gy);
+  if (dx <= dy) return { x: gx <= n / 2 ? -1 : 1, y: 0 };
+  return { x: 0, y: gy <= n / 2 ? -1 : 1 };
+}
+
+/**
+ * Town buildings. Houses vary in floors, roof shape (gable or hipped), side wings, chimneys,
+ * porches and paint, with a front door to the street and a tree in many back gardens.
+ * Downtown blocks are brick, stone or glass with shop fronts, awnings, setbacks and roof plant.
+ */
+export function buildingMeshes(houses: House[], hf: HeightField): BuildingSet {
   const group = new Group();
   const box = new BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-  const homes = houses.filter((h) => !h.shop);
-  const shops = houses.filter((h) => h.shop);
-  const wallMat = mat(0xffffff, { map: facades[0].map, emissiveMap: facades[0].glow, emissive: 0xffffff, emissiveIntensity: 0 });
-  const shopMat = mat(0xffffff, { map: facades[1].map, emissiveMap: facades[1].glow, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.7 });
-  const walls = new InstancedMesh(box, wallMat, Math.max(1, homes.length));
-  const roofs = new InstancedMesh(gableGeometry(), mat(0xffffff, { flatShading: true, roughness: 0.75 }), Math.max(1, homes.length));
-  const towers = new InstancedMesh(box, shopMat, Math.max(1, shops.length));
-  const caps = new InstancedMesh(box, mat(0xffffff, { roughness: 0.9 }), Math.max(1, shops.length * 2));
-  const m4 = new Matrix4();
-  const q = new Quaternion();
-  const up = new Vector3(0, 1, 0);
+  const gable = gableGeometry();
+  const hip = hipGeometry();
+  const cyl = new CylinderGeometry(0.5, 0.5, 1, 10).translate(0, 0.5, 0);
+  const cone = new ConeGeometry(0.6, 1, 10).translate(0, 0.5, 0);
+  const leafy = treeGeometries().leafy;
+  const b = new Batch();
+  const glow: MeshStandardMaterial[] = [];
+  const facadeMats = new Map<string, MeshStandardMaterial>();
+  const facade = (style: FacadeStyle, floors: number) => {
+    const k = `${style}:${floors}`;
+    let m = facadeMats.get(k);
+    if (!m) {
+      const t = facadeTexture(style, floors);
+      m = mat(0xffffff, { map: t.map, emissiveMap: t.glow, emissive: 0xffffff, emissiveIntensity: 0, roughness: style === 'glass' ? 0.25 : 0.85, metalness: style === 'glass' ? 0.35 : 0 });
+      facadeMats.set(k, m);
+      glow.push(m);
+    }
+    return m;
+  };
+  const plain = mat(0xffffff, { roughness: 0.85 });
+  const roofMat = mat(0xffffff, { flatShading: true, roughness: 0.78 });
+  const treeMat = mat(0xffffff, { vertexColors: true, roughness: 0.9, flatShading: true });
   const c = new Color();
-  homes.forEach((h, i) => {
+  const used = new Set(houses.map((h) => `${Math.round(h.pos.x / CONFIG.lot)},${Math.round(h.pos.y / CONFIG.lot)}`));
+  const isStreet = (g: number) => ((g % CONFIG.streetEvery) + CONFIG.streetEvery) % CONFIG.streetEvery === 0;
+  const gardens: Vec2[] = [];
+  const V = (x: number, y: number, z: number) => new Vector3(x, y, z);
+
+  for (const h of houses) {
     const f = footprint(h);
     const x = f.x + f.w / 2;
     const z = f.y + f.h / 2;
     const y = hf.at(x, z) - 0.5;
-    const wallH = 7 + h.residents * 0.9;
-    const along = f.vertical ? f.h : f.w;
-    const across = f.vertical ? f.w : f.h;
-    q.setFromAxisAngle(up, f.vertical ? Math.PI / 2 : 0);
-    m4.compose(new Vector3(x, y, z), q, new Vector3(along, wallH, across));
-    walls.setMatrixAt(i, m4);
-    walls.setColorAt(i, WALLS[(Math.abs(Math.round(h.pos.x * 7 + h.pos.y * 13)) % WALLS.length)]);
-    m4.compose(new Vector3(x, y + wallH, z), q, new Vector3(along * 1.12, across * 0.42, across * 1.14));
-    roofs.setMatrixAt(i, m4);
-    roofs.setColorAt(i, c.set(THEME.roofs[h.roof]));
-  });
-  shops.forEach((h, i) => {
-    const f = footprint(h);
-    const x = f.x + f.w / 2;
-    const z = f.y + f.h / 2;
-    const y = hf.at(x, z) - 0.5;
-    const tall = 14 + h.residents * 3.2 + (Math.abs(Math.round(h.pos.x + h.pos.y)) % 3) * 6;
-    q.identity();
-    m4.compose(new Vector3(x, y, z), q, new Vector3(f.w, tall, f.h));
-    towers.setMatrixAt(i, m4);
-    towers.setColorAt(i, c.set(THEME.shops[h.roof]).lerp(new Color('#ffffff'), 0.55));
-    m4.compose(new Vector3(x, y + tall, z), q, new Vector3(f.w + 0.8, 1.4, f.h + 0.8));
-    caps.setMatrixAt(i * 2, m4);
-    caps.setColorAt(i * 2, c.set(THEME.shops[h.roof]).multiplyScalar(0.8));
-    m4.compose(new Vector3(x + f.w * 0.15, y + tall + 1.4, z - f.h * 0.1), q, new Vector3(f.w * 0.3, 3, f.h * 0.3));
-    caps.setMatrixAt(i * 2 + 1, m4);
-    caps.setColorAt(i * 2 + 1, c.set('#6f767d'));
-  });
-  walls.count = homes.length;
-  roofs.count = homes.length;
-  towers.count = shops.length;
-  caps.count = shops.length * 2;
-  for (const mesh of [walls, roofs, towers, caps]) {
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    group.add(mesh);
+    const R = (k: number) => hash(h.pos.x, h.pos.y, k);
+    if (!h.shop) {
+      const fr = frontOf(h.pos);
+      // Local frame: `along` runs parallel to the street, the door is on the +z face after yaw.
+      const yaw = fr.x !== 0 ? (fr.x > 0 ? Math.PI / 2 : -Math.PI / 2) : fr.y > 0 ? 0 : Math.PI;
+      const along = fr.x !== 0 ? f.h : f.w;
+      const across = fr.x !== 0 ? f.w : f.h;
+      const floors = h.residents >= 4 || R(1) < 0.25 ? 2 : 1;
+      const wallH = floors === 2 ? 9.6 : 5.6;
+      const wall = HOUSE_WALLS[Math.floor(R(2) * HOUSE_WALLS.length)];
+      const roof = HOUSE_ROOFS[(h.roof + (R(3) < 0.4 ? 4 : 0)) % HOUSE_ROOFS.length];
+      const local = (lx: number, lz: number) => {
+        const cs = Math.cos(yaw);
+        const sn = Math.sin(yaw);
+        return { x: x + lx * cs + lz * sn, z: z - lx * sn + lz * cs };
+      };
+      b.add(`house${floors}`, box, facade('house', floors), V(x, y, z), yaw, V(along, wallH, across), wall);
+      const hipped = R(4) < 0.4;
+      const rh = across * (hipped ? 0.4 : 0.46);
+      b.add(hipped ? 'hip' : 'gable', hipped ? hip : gable, roofMat, V(x, y + wallH, z), yaw, V(along * 1.1, rh, across * 1.16), roof);
+      // A side wing toward the back on some houses.
+      if (R(5) < 0.35 && along > 13) {
+        const side = R(6) < 0.5 ? -1 : 1;
+        const p = local(side * along * 0.32, -across * 0.42);
+        const ww = along * 0.4;
+        const wd = across * 0.6;
+        b.add('house1', box, facade('house', 1), V(p.x, y, p.z), yaw + Math.PI / 2, V(wd, 5.6, ww), wall);
+        b.add('gable', gable, roofMat, V(p.x, y + 5.6, p.z), yaw + Math.PI / 2, V(wd * 1.1, ww * 0.5, ww * 1.16), roof);
+      }
+      if (R(7) < 0.7) {
+        const p = local((R(8) < 0.5 ? -1 : 1) * along * 0.32, -across * 0.12);
+        b.add('box', box, plain, V(p.x, y + wallH, p.z), yaw, V(2, rh + 2.2, 2), c.set('#8a5040'));
+      }
+      // Front door, a step, and on some a little porch roof.
+      const d = local(R(9) < 0.5 ? 0 : along * 0.22, across / 2);
+      b.add('box', box, plain, V(d.x, y, d.z), yaw, V(2.6, 4.2, 0.5), DOORS[Math.floor(R(10) * DOORS.length)]);
+      const st = local(R(9) < 0.5 ? 0 : along * 0.22, across / 2 + 1);
+      b.add('box', box, plain, V(st.x, y, st.z), yaw, V(4, 0.9, 2), c.set('#c9c1b3'));
+      if (R(11) < 0.45) {
+        const pc = local(R(9) < 0.5 ? 0 : along * 0.22, across / 2 + 1.4);
+        b.add('box', box, plain, V(pc.x, y + 4.8, pc.z), yaw, V(5.5, 0.5, 3), roof);
+      }
+      // A tree in the back garden when the lot behind is free.
+      const gx = Math.round(h.pos.x / CONFIG.lot) - fr.x;
+      const gy = Math.round(h.pos.y / CONFIG.lot) - fr.y;
+      if (R(12) < 0.6 && !used.has(`${gx},${gy}`) && !isStreet(gx) && !isStreet(gy)) {
+        gardens.push({ x: gx * CONFIG.lot + (R(13) - 0.5) * 12, y: gy * CONFIG.lot + (R(14) - 0.5) * 12 });
+      }
+      continue;
+    }
+    // ----- downtown -----
+    const tall = 14 + h.residents * 3.2 + Math.floor(R(1) * 3) * 6;
+    const floors = Math.max(2, Math.min(12, Math.round(tall / 4.2)));
+    const style: FacadeStyle = floors >= 8 ? (R(2) < 0.45 ? 'glass' : 'stone') : floors >= 5 ? (R(2) < 0.5 ? 'stone' : 'brick') : R(2) < 0.65 ? 'brick' : 'stone';
+    const tint = c.set('#ffffff').lerp(new Color(R(3) < 0.5 ? '#e8d9c4' : '#dfe6ec'), R(4) * 0.8).clone();
+    const yaw = 0;
+    const GF = 4.6;
+    // Paved forecourt over the whole lot, so downtown reads as town rather than lawn.
+    b.add('box', box, plain, V(h.pos.x, y + 0.1, h.pos.y), 0, V(CONFIG.lot + 0.5, 0.9, CONFIG.lot + 0.5), c.set('#bcb5a8'));
+    // Shop front on the ground floor, set back slightly under the upper floors.
+    b.add('store', box, facade('store', 1), V(x, y, z), yaw, V(f.w - 0.6, GF, f.h - 0.6), SIGNS[Math.floor(R(5) * SIGNS.length)]);
+    const setback = floors >= 7;
+    const lower = setback ? Math.ceil(floors * 0.6) : floors - 1;
+    const upper = floors - 1 - lower;
+    const bodyH = lower * 4.2;
+    b.add(`${style}${lower}`, box, facade(style, lower), V(x, y + GF, z), yaw, V(f.w, bodyH, f.h), tint);
+    const capC = style === 'glass' ? new Color('#56616c') : style === 'brick' ? new Color('#8c4c39') : new Color('#d8ccb4');
+    let top = y + GF + bodyH;
+    b.add('box', box, plain, V(x, top, z), yaw, V(f.w + 0.8, 1.2, f.h + 0.8), capC);
+    if (upper > 0) {
+      const sw = f.w * 0.68;
+      const sd = f.h * 0.68;
+      const ox = (R(6) - 0.5) * f.w * 0.2;
+      const oz = (R(7) - 0.5) * f.h * 0.2;
+      b.add(`${style}${upper}`, box, facade(style, upper), V(x + ox, top + 1.2, z + oz), yaw, V(sw, upper * 4.2, sd), tint);
+      top += 1.2 + upper * 4.2;
+      b.add('box', box, plain, V(x + ox, top, z + oz), yaw, V(sw + 0.6, 1, sd + 0.6), capC);
+      if (style === 'glass' && R(8) < 0.6) b.add('box', box, plain, V(x + ox, top + 1, z + oz), yaw, V(1, 8, 1), c.set('#c9ced3'));
+    } else if (style === 'brick' && R(8) < 0.5) {
+      // A water tank on legs.
+      const wx = x + (R(9) - 0.5) * f.w * 0.4;
+      const wz = z + (R(10) - 0.5) * f.h * 0.4;
+      b.add('cyl', cyl, plain, V(wx, top + 1.2, wz), yaw, V(1.2, 2.5, 1.2), c.set('#5b4a3c'));
+      b.add('cyl', cyl, plain, V(wx, top + 3.7, wz), yaw, V(4.6, 4, 4.6), c.set('#8b6a4c'));
+      b.add('cone', cone, roofMat, V(wx, top + 7.7, wz), yaw, V(4.4, 1.8, 4.4), c.set('#5e4a3a'));
+    }
+    // Roof plant.
+    for (let k = 0; k < 2; k++) {
+      if (R(20 + k) < 0.4) continue;
+      const ax = x + (R(22 + k) - 0.5) * f.w * 0.5;
+      const az = z + (R(24 + k) - 0.5) * f.h * 0.5;
+      if (upper > 0 && Math.abs(ax - x) < f.w * 0.36 && Math.abs(az - z) < f.h * 0.36) continue;
+      b.add('box', box, plain, V(ax, y + GF + bodyH + 1.2, az), yaw, V(3 + R(26 + k) * 2, 1.8, 2.4), c.set('#b8bdc2'));
+    }
+    // Awnings over the shop windows on lower blocks.
+    if (floors <= 6 && R(11) < 0.75) {
+      const aw = AWNINGS[Math.floor(R(12) * AWNINGS.length)];
+      b.add('box', box, plain, V(x, y + GF - 0.9, z), yaw, V(f.w + 2.6, 0.5, f.h + 2.6), aw);
+    }
   }
-  return { group, glow: [wallMat, shopMat] };
+  for (const g of gardens) {
+    const s = 8 + hash(g.x, g.y, 30) * 5;
+    b.add('tree', leafy, treeMat, V(g.x, hf.at(g.x, g.y) - 0.5, g.y), hash(g.x, g.y, 31) * 6.3, V(s, s * (0.9 + hash(g.x, g.y, 32) * 0.3), s), GARDEN[Math.floor(hash(g.x, g.y, 33) * 4)]);
+  }
+  const meshes = b.build(group);
+  const trees = meshes.get('tree');
+  const treeMats: Matrix4[] = [];
+  if (trees) for (let i = 0; i < trees.count; i++) treeMats.push(new Matrix4().copy(new Matrix4().fromArray(trees.instanceMatrix.array, i * 16)));
+  const hidden = new Matrix4().makeScale(0, 0, 0);
+  return {
+    group,
+    glow,
+    clear(blocked) {
+      if (!trees) return;
+      gardens.forEach((g, i) => trees.setMatrixAt(i, blocked(g.x, g.y) ? hidden : treeMats[i]));
+      trees.instanceMatrix.needsUpdate = true;
+    },
+  };
 }
 
 // ---------- industries ----------
