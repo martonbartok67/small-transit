@@ -4,6 +4,22 @@ import type { MapDef, Mode } from './types';
 
 /** Extra cost per unit on every route so free roads still prefer the shorter way. */
 const LENGTH_BIAS: Record<Mode, number> = { rail: 6, road: 2 };
+/** Route-finding surcharge per unit for track on a road or street: track crosses roads, it never runs along them. */
+const RAIL_ON_ROAD = 400;
+/** Smaller surcharge for track right beside a country road: it should leave a verge, not hug it. */
+const RAIL_BY_ROAD = 120;
+/** Surcharge per unit for a new way on the player's existing track, away from its own ends. */
+const BESIDE: Record<Mode, number> = { rail: 300, road: 60 };
+/** Near its own stops a way may share ground with others (several lines meet at one station). */
+const SHARED_NEAR_END = 220;
+
+/** Cells the player's own track and roads cover, so new routes can reuse or keep off them. */
+export interface WayMask {
+  track: Uint8Array;
+  lane: Uint8Array;
+  /** Player road paths, for snapping a new road onto an existing one. */
+  lanes: Vec2[][];
+}
 
 /**
  * Terrain lookups and route finding for new track and road. Routes are found on a
@@ -16,6 +32,8 @@ export class Terrain {
   private water: Uint8Array;
   private hill: Uint8Array;
   private road: Uint8Array;
+  /** Cells beside a country road (track keeps a verge's width away). */
+  private nearRoad: Uint8Array;
   /** Industry yards, which routes avoid. */
   private site: Uint8Array;
   private street = CONFIG.lot * CONFIG.streetEvery;
@@ -27,6 +45,7 @@ export class Terrain {
     this.water = new Uint8Array(n);
     this.hill = new Uint8Array(n);
     this.road = new Uint8Array(n);
+    this.nearRoad = new Uint8Array(n);
     this.site = new Uint8Array(n);
     for (let r = 0; r < this.rows; r++) {
       for (let c = 0; c < this.cols; c++) {
@@ -35,6 +54,7 @@ export class Terrain {
         this.water[i] = map.water.some((w) => pointInPolygon(p, w)) ? 1 : 0;
         this.hill[i] = map.hills.some((h) => pointInPolygon(p, h)) ? 1 : 0;
         this.road[i] = map.roads.some((rd) => nearPolyline(p, rd, this.cell * 0.6)) ? 1 : 0;
+        this.nearRoad[i] = map.roads.some((rd) => nearPolyline(p, rd, this.cell * 1.3)) ? 1 : 0;
         this.site[i] = map.industries.some((ind) => dist(ind.pos, p) < 150) ? 1 : 0;
       }
     }
@@ -50,11 +70,35 @@ export class Terrain {
     return r * this.cols + c;
   }
 
-  /** Build cost per world unit at p. Country roads and, inside towns, the street grid are free for road vehicles. */
-  unitCost(mode: Mode, p: Vec2, inTown: (p: Vec2) => boolean): number {
+  /** Mark the cells under the player's ways. */
+  mask(ways: { mode: Mode; path: Vec2[] }[]): WayMask {
+    const n = this.cols * this.rows;
+    const m: WayMask = { track: new Uint8Array(n), lane: new Uint8Array(n), lanes: [] };
+    const reach = this.cell * 0.6;
+    for (const w of ways) {
+      const into = w.mode === 'rail' ? m.track : m.lane;
+      if (w.mode === 'road') m.lanes.push(w.path);
+      const len = polylineLength(w.path);
+      for (let d = 0; d <= len; d += 10) {
+        const p = pointAt(w.path, d).p;
+        const i = this.cellOf(p);
+        const c0 = i % this.cols;
+        const r0 = Math.floor(i / this.cols);
+        for (let r = Math.max(0, r0 - 1); r <= Math.min(this.rows - 1, r0 + 1); r++) {
+          for (let c = Math.max(0, c0 - 1); c <= Math.min(this.cols - 1, c0 + 1); c++) {
+            if (dist(this.center(c, r), p) < reach) into[r * this.cols + c] = 1;
+          }
+        }
+      }
+    }
+    return m;
+  }
+
+  /** Build cost per world unit at p. Country roads, the player's roads and, inside towns, the street grid are free for road vehicles. */
+  unitCost(mode: Mode, p: Vec2, inTown: (p: Vec2) => boolean, mask?: WayMask): number {
     const i = this.cellOf(p);
     const c = CONFIG.way[mode];
-    if (mode === 'road' && this.road[i]) return 0;
+    if (mode === 'road' && (this.road[i] || mask?.lane[i])) return 0;
     const town = inTown(p);
     if (mode === 'road' && town && this.onStreet(p)) return 0;
     if (this.water[i]) return c.bridge;
@@ -63,17 +107,35 @@ export class Terrain {
     return c.build * (this.hill[i] ? c.hill : 1) * extra;
   }
 
-  /** True on the town street grid (within half a cell of a street line). */
-  onStreet(p: Vec2): boolean {
-    const near = (x: number) => Math.abs(x - Math.round(x / this.street) * this.street) < this.cell / 2;
+  /**
+   * What the route finder weighs at p: build cost plus layout rules. Track pays to sit on a road or
+   * street, so it crosses them square and short; any new way pays to run beside the player's other
+   * ways, so lines do not pile up side by side. Only the build cost is charged to the player.
+   */
+  private routeCost(mode: Mode, p: Vec2, inTown: (p: Vec2) => boolean, mask: WayMask | undefined, a: Vec2, b: Vec2): number {
+    const i = this.cellOf(p);
+    let c = this.unitCost(mode, p, inTown, mask);
+    if (mode === 'rail') {
+      // In town only the cells on a block's middle line are clear of the streets.
+      if (this.road[i] || mask?.lane[i] || (inTown(p) && this.onStreet(p, this.street / 2 - this.cell / 2))) c += RAIL_ON_ROAD;
+      else if (this.nearRoad[i]) c += RAIL_BY_ROAD;
+    }
+    // Existing track: new track keeps off it, and so do new roads (crossing is fine, running along is not).
+    if (mask?.track[i] && dist(p, a) > SHARED_NEAR_END && dist(p, b) > SHARED_NEAR_END) c += BESIDE[mode];
+    return c;
+  }
+
+  /** True on the town street grid (within `band` of a street line, half a cell by default). */
+  onStreet(p: Vec2, band = this.cell / 2): boolean {
+    const near = (x: number) => Math.abs(x - Math.round(x / this.street) * this.street) < band;
     return near(p.x) || near(p.y);
   }
 
-  /** Move a point next to a country road onto the road itself. */
-  private snapToRoad(p: Vec2): Vec2 {
+  /** Move a point next to a country road (or one of the player's roads) onto the road itself. */
+  private snapToRoad(p: Vec2, mask?: WayMask): Vec2 {
     let best = p;
     let bd = Infinity;
-    for (const road of this.map.roads) {
+    for (const road of mask ? [...this.map.roads, ...mask.lanes] : this.map.roads) {
       for (let i = 1; i < road.length; i++) {
         const q = closestOnSegment(p, road[i - 1], road[i]);
         const d = dist(p, q);
@@ -95,22 +157,31 @@ export class Terrain {
     return v(Math.abs(p.x - sx) < half ? sx : p.x, Math.abs(p.y - sy) < half ? sy : p.y);
   }
 
+  /** Move a point near the middle line of a town block onto it: track runs mid-block, between the streets. */
+  private snapToMidBlock(p: Vec2): Vec2 {
+    const s = this.street;
+    const half = this.cell / 2;
+    const mx = (Math.floor(p.x / s) + 0.5) * s;
+    const my = (Math.floor(p.y / s) + 0.5) * s;
+    return v(Math.abs(p.x - mx) < half ? mx : p.x, Math.abs(p.y - my) < half ? my : p.y);
+  }
+
   isRoad(p: Vec2): boolean {
     return this.road[this.cellOf(p)] === 1;
   }
 
   /** Construction cost of a path, sampled every 10 units. */
-  pathCost(mode: Mode, path: Vec2[], inTown: (p: Vec2) => boolean): number {
+  pathCost(mode: Mode, path: Vec2[], inTown: (p: Vec2) => boolean, mask?: WayMask): number {
     const len = polylineLength(path);
     const n = Math.max(1, Math.ceil(len / 10));
     const step = len / n;
     let cost = 0;
-    for (let i = 0; i < n; i++) cost += this.unitCost(mode, pointAt(path, (i + 0.5) * step).p, inTown) * step;
+    for (let i = 0; i < n; i++) cost += this.unitCost(mode, pointAt(path, (i + 0.5) * step).p, inTown, mask) * step;
     return cost;
   }
 
   /** Cheapest route from a to b for this mode, as a smooth polyline. */
-  route(mode: Mode, a: Vec2, b: Vec2, inTown: (p: Vec2) => boolean): Vec2[] {
+  route(mode: Mode, a: Vec2, b: Vec2, inTown: (p: Vec2) => boolean, mask?: WayMask): Vec2[] {
     if (dist(a, b) < this.cell * 1.5) return [a, b];
     const n = this.cols * this.rows;
     const unit = new Float32Array(n);
@@ -119,8 +190,8 @@ export class Terrain {
     for (let i = 0; i < n; i++) {
       const r = Math.floor(i / this.cols);
       const p = this.center(i - r * this.cols, r);
-      unit[i] = this.unitCost(mode, p, inTown) + LENGTH_BIAS[mode];
-      grid[i] = !(mode === 'road' && this.road[i]) && inTown(p) ? 1 : 0;
+      unit[i] = this.routeCost(mode, p, inTown, mask, a, b) + LENGTH_BIAS[mode];
+      grid[i] = !(mode === 'road' && (this.road[i] || mask?.lane[i])) && inTown(p) ? 1 : 0;
     }
     const start = this.cellOf(a);
     const goal = this.cellOf(b);
@@ -168,8 +239,8 @@ export class Terrain {
     cells.reverse();
     const mid = cells.slice(1, -1).map((i) => {
       const p = this.center(i % this.cols, Math.floor(i / this.cols));
-      if (mode !== 'road') return p;
-      if (this.road[i]) return this.snapToRoad(p);
+      if (mode !== 'road') return inTown(p) ? this.snapToMidBlock(p) : p;
+      if (this.road[i] || mask?.lane[i]) return this.snapToRoad(p, mask);
       return inTown(p) ? this.snapToStreet(p) : p;
     });
     const pts = [a, ...mid, b];
@@ -181,11 +252,13 @@ export class Terrain {
       alignRun(pts, inTown);
       pts.reverse();
     }
-    return smooth(this.straighten(mode, pts, inTown), mode === 'rail' ? 140 : 14);
+    return smooth(this.straighten(mode, pts, inTown, mask), mode === 'rail' ? 140 : 14);
   }
 
   /** Drop grid points wherever a straight cut costs no more than the stair-stepped route. */
-  private straighten(mode: Mode, pts: Vec2[], inTown: (p: Vec2) => boolean): Vec2[] {
+  private straighten(mode: Mode, pts: Vec2[], inTown: (p: Vec2) => boolean, mask?: WayMask): Vec2[] {
+    const a0 = pts[0];
+    const b0 = pts[pts.length - 1];
     const bias = LENGTH_BIAS[mode];
     const legCost = (a: Vec2, b: Vec2, cut = false) => {
       const len = dist(a, b);
@@ -193,14 +266,14 @@ export class Terrain {
       if (cut && Math.abs(a.x - b.x) > 1 && Math.abs(a.y - b.y) > 1) {
         for (let k = 0; k <= 8; k++) {
           const q = v(a.x + ((b.x - a.x) * k) / 8, a.y + ((b.y - a.y) * k) / 8);
-          if (inTown(q) && !(mode === 'road' && this.isRoad(q))) return Infinity;
+          if (inTown(q) && !(mode === 'road' && (this.isRoad(q) || mask?.lane[this.cellOf(q)]))) return Infinity;
         }
       }
       const n = Math.max(1, Math.ceil(len / (this.cell / 2)));
       let c = 0;
       for (let k = 0; k < n; k++) {
         const t = (k + 0.5) / n;
-        c += this.unitCost(mode, v(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t), inTown);
+        c += this.routeCost(mode, v(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t), inTown, mask, a0, b0);
       }
       return (c / n + bias) * len;
     };

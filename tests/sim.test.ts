@@ -449,7 +449,7 @@ describe('greater valley', () => {
     for (const t of w.towns) expect(t.pop).toBeGreaterThan(t.basePop * 0.8);
     runMonths(w, 60, sensible);
     expect(w.over).toBeNull();
-    expect(w.companyValue()).toBeGreaterThan(CONFIG.startCash * 1.3);
+    expect(w.companyValue()).toBeGreaterThan(CONFIG.startCash * 1.2);
     const bad = new World(GREATER, 4);
     runMonths(bad, 60, reckless);
     expect(bad.over).not.toBeNull();

@@ -3,7 +3,7 @@ import { Economy } from './economy';
 import { dist, offsetPolyline, polylineLength, type Vec2 } from './geom';
 import { Rng } from './rng';
 import { ahead, departDir, Router } from './router';
-import { Terrain } from './terrain';
+import { Terrain, type WayMask } from './terrain';
 import { assignCatchment, blockAlong, buildTowns, growTown, isDry, lotKey, refreshPopulations, townRadius, type Lots } from './towns';
 import type { Carries, District, Freight, Group, House, Industry, Line, MapDef, Mode, News, Segment, SimEvent, Stop, Town, Vehicle, VehicleType } from './types';
 import { dock, loadOf, resyncVehicles, segPath, updateVehicle } from './vehicles';
@@ -83,6 +83,8 @@ export class World {
   private monthIndex = 0;
   private ways = new Map<string, Way>();
   private baseCache = new Map<string, { path: Vec2[]; cost: number }>();
+  /** Where the player's track and roads already run, for laying out new ones. */
+  private mask!: WayMask;
   private demand = new Map<number, DemandCache>();
   private cargoRoutes = new Map<number, { version: string; route: { stop: number; dest: number } | null }>();
   private tickTimer = 0;
@@ -98,6 +100,7 @@ export class World {
     let terrain = terrains.get(map);
     if (!terrain) terrains.set(map, (terrain = new Terrain(map)));
     this.terrain = terrain;
+    this.mask = terrain.mask([]);
     // Stretches of country road laid on a town street keep its houses; elsewhere they keep clear.
     const street = CONFIG.lot * CONFIG.streetEvery;
     const onStreet = (a: Vec2, b: Vec2) =>
@@ -531,7 +534,13 @@ export class World {
     const S = CONFIG.lot * CONFIG.streetEvery;
     if (mode === 'rail') {
       const track = nearestOn(this.wayPaths('rail'), pos, 60);
-      return track ?? pos;
+      if (track) return track;
+      // In town a station sits on the middle line of a block row (or column), so its track runs
+      // between the streets and only crosses them; the shorter of the two moves wins.
+      if (!this.inTown(pos)) return pos;
+      const mx = (Math.floor(pos.x / S) + 0.5) * S;
+      const my = (Math.floor(pos.y / S) + 0.5) * S;
+      return Math.abs(pos.x - mx) < Math.abs(pos.y - my) ? { x: mx, y: pos.y } : { x: pos.x, y: my };
     }
     if (this.inTown(pos)) {
       const sx = Math.round(pos.x / S) * S;
@@ -620,8 +629,8 @@ export class World {
     const way = this.ways.get(key);
     let hit = way ? { path: way.path, cost: 0 } : this.baseCache.get(key);
     if (!hit) {
-      const path = this.terrain.route(mode, this.stopById(lo)!.pos, this.stopById(hi)!.pos, this.inTown);
-      hit = { path, cost: this.terrain.pathCost(mode, path, this.inTown) };
+      const path = this.terrain.route(mode, this.stopById(lo)!.pos, this.stopById(hi)!.pos, this.inTown, this.mask);
+      hit = { path, cost: this.terrain.pathCost(mode, path, this.inTown, this.mask) };
       this.baseCache.set(key, hit);
     }
     return a === lo ? hit : { path: hit.path.slice().reverse(), cost: hit.cost };
@@ -745,9 +754,16 @@ export class World {
       });
     }
     if (cleared.length) this.demolishUnder(cleared);
+    this.refreshMask();
     this.networkVersion++;
     this.router.invalidate();
     resyncVehicles(this);
+  }
+
+  /** Routes not yet built were laid out around the old network: drop them. */
+  private refreshMask(): void {
+    this.mask = this.terrain.mask([...this.ways.values()]);
+    this.baseCache.clear();
   }
 
   /** New track or road clears the houses in its way, as in a real town. */
@@ -987,6 +1003,7 @@ export class World {
       if (w.vehicles.some((v) => !v.type)) return null;
       w.ways = new Map((d.ways as Way[]).map((x) => [x.key, x]));
       for (const way of w.ways.values()) blockAlong(w.lots, way.path, wayClearance(way));
+      w.refreshMask();
       for (const st of w.stops) if (st.mode === 'rail') blockAlong(w.lots, [st.pos, st.pos], STATION_CLEARANCE);
       w.refreshCatchment();
       w.router.invalidate();
