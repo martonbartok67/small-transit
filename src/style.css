@@ -61,6 +61,15 @@ button:focus-visible {
   pointer-events: none;
 }
 /* Darken the map under the top bar so labels never fight the buttons. */
+/* A soft cinematic vignette over the map. */
+#hud::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background: radial-gradient(ellipse at 50% 45%, rgba(0, 0, 0, 0) 55%, rgba(10, 16, 22, 0.32) 100%);
+}
 #hud::before {
   content: '';
   position: absolute;

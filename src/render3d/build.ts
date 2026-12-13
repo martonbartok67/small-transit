@@ -11,6 +11,7 @@ import {
   InstancedMesh,
   Matrix4,
   Mesh,
+  MeshBasicMaterial,
   MeshStandardMaterial,
   Object3D,
   PlaneGeometry,
@@ -32,6 +33,9 @@ const mat = (color: string | number, extra: Partial<ConstructorParameters<typeof
   new MeshStandardMaterial({ color, roughness: 0.85, metalness: 0, ...extra });
 
 // ---------- terrain and water ----------
+
+/** Seconds of animation for the land: cloud shadows and lapping water. */
+export const terrainTime = { value: 0 };
 
 /** One mesh for all the land, coloured by the ground texture, with tiled close-up detail. */
 export function terrainMesh(hf: HeightField, ground: Texture, detail: Texture): Mesh {
@@ -70,17 +74,26 @@ export function terrainMesh(hf: HeightField, ground: Texture, detail: Texture): 
   const m = mat(0xffffff, { map: ground, roughness: 0.95 });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.detailMap = { value: detail };
+    sh.uniforms.uTime = terrainTime;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorldXZ = position.xz;');
+      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;\nvarying float vHeight;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorldXZ = position.xz;\nvHeight = position.y;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D detailMap;\nvarying vec2 vWorldXZ;')
+      .replace('#include <common>', '#include <common>\nuniform sampler2D detailMap;\nuniform float uTime;\nvarying vec2 vWorldXZ;\nvarying float vHeight;')
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
         float dA = texture2D(detailMap, vWorldXZ / 38.0).r;
         float dB = texture2D(detailMap, vWorldXZ / 310.0).r;
-        diffuseColor.rgb *= 0.72 + 0.32 * dA + 0.24 * dB;`,
+        diffuseColor.rgb *= 0.72 + 0.32 * dA + 0.24 * dB;
+        // Shadows of clouds drifting over the land.
+        float cl = texture2D(detailMap, vWorldXZ / 2600.0 + vec2(uTime * 0.004, uTime * 0.0025)).r;
+        cl += texture2D(detailMap, vWorldXZ / 1500.0 - vec2(uTime * 0.003, -uTime * 0.002)).r;
+        diffuseColor.rgb *= 1.0 - 0.22 * smoothstep(1.02, 1.18, cl);
+        // A bright foam line where the water meets the shore.
+        float shore = 1.0 - smoothstep(0.0, 1.6, abs(vHeight - (${WATER_Y.toFixed(1)} + 0.4)));
+        float lap = 0.6 + 0.4 * sin(uTime * 1.4 + dA * 9.0);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.95, 0.96), shore * lap * 0.75);`,
       );
   };
   const mesh = new Mesh(g, m);
@@ -308,6 +321,70 @@ export function treeMeshes(world: World, hf: HeightField): Trees {
       }
     },
   };
+}
+
+// ---------- street furniture and hedgerows ----------
+
+export interface Lamps {
+  group: Group;
+  heads: MeshBasicMaterial;
+  /** Lamp head positions, for the night glow. */
+  points: Vector3[];
+}
+
+/** Street lamps at the corners and halfway along every town street. */
+export function lampMeshes(world: World, hf: HeightField, segs: number[]): Lamps {
+  const S = CONFIG.lot * CONFIG.streetEvery;
+  const spots = new Map<string, { x: number; y: number }>();
+  for (let i = 0; i < segs.length; i += 4) {
+    const ax = segs[i], ay = segs[i + 1], bx = segs[i + 2], by = segs[i + 3];
+    const horiz = ay === by;
+    // Halfway along, on the pavement; and at the corner, set back from the junction.
+    const mx = (ax + bx) / 2 + (horiz ? 0 : 9);
+    const my = (ay + by) / 2 + (horiz ? 9 : 0);
+    spots.set(`${Math.round(mx)},${Math.round(my)}`, { x: mx, y: my });
+    spots.set(`${ax + 9},${ay + 9}`, { x: ax + 9, y: ay + 9 });
+  }
+  void S;
+  const list = [...spots.values()].filter((p) => !world.map.roads.some((r) => r.some((q, i) => i > 0 && distToSegment(p, r[i - 1], q) < 16)));
+  const posts = new InstancedMesh(new CylinderGeometry(0.35, 0.45, 1, 6).translate(0, 0.5, 0), mat('#3b4148', { metalness: 0.5, roughness: 0.5 }), Math.max(1, list.length));
+  const heads = new MeshBasicMaterial({ color: 0x555a60, toneMapped: false });
+  const lamp = new InstancedMesh(new SphereGeometry(1.4, 8, 6), heads, Math.max(1, list.length));
+  const m = new Matrix4();
+  const points: Vector3[] = [];
+  list.forEach((p, i) => {
+    const y = hf.at(p.x, p.y);
+    m.compose(new Vector3(p.x, y, p.y), new Quaternion(), new Vector3(1, 13, 1));
+    posts.setMatrixAt(i, m);
+    m.makeTranslation(p.x, y + 13.5, p.y);
+    lamp.setMatrixAt(i, m);
+    points.push(new Vector3(p.x, y + 13.5, p.y));
+  });
+  posts.count = lamp.count = list.length;
+  posts.castShadow = true;
+  const group = new Group();
+  group.add(posts, lamp);
+  return { group, heads, points };
+}
+
+/** Low hedges round every farm field. */
+export function hedgeMeshes(hf: HeightField, fields: { poly: Vec2[] }[]): InstancedMesh {
+  const edges: [Vec2, Vec2][] = [];
+  for (const f of fields) for (let i = 0; i < f.poly.length; i++) edges.push([f.poly[i], f.poly[(i + 1) % f.poly.length]]);
+  const mesh = new InstancedMesh(new BoxGeometry(1, 1, 1).translate(0, 0.5, 0), mat('#4a6b33', { roughness: 1 }), Math.max(1, edges.length));
+  const m = new Matrix4();
+  const q = new Quaternion();
+  const up = new Vector3(0, 1, 0);
+  edges.forEach(([a, b], i) => {
+    const cx = (a.x + b.x) / 2;
+    const cy = (a.y + b.y) / 2;
+    q.setFromAxisAngle(up, -Math.atan2(b.y - a.y, b.x - a.x));
+    m.compose(new Vector3(cx, Math.min(hf.at(a.x, a.y), hf.at(b.x, b.y)) - 0.3, cy), q, new Vector3(dist(a, b), 4.5, 3.2));
+    mesh.setMatrixAt(i, m);
+  });
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
 }
 
 // ---------- buildings ----------

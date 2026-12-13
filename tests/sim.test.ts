@@ -437,3 +437,21 @@ describe('saving', () => {
     expect(World.load(VALLEY, JSON.stringify({ v: 1, map: 'Valley' }))).toBeNull();
   });
 });
+
+describe('greater valley', () => {
+  it('lays out every town and industry on dry land, and still rewards a sensible network', async () => {
+    const { GREATER } = await import('../src/sim/maps/greater');
+    const { isDry } = await import('../src/sim/towns');
+    for (const t of GREATER.towns) expect(isDry(GREATER, t.center, 60)).toBe(true);
+    for (const i of GREATER.industries) expect(isDry(GREATER, i.pos, 60)).toBe(true);
+    const w = new World(GREATER, 4);
+    expect(w.towns.length).toBe(10);
+    for (const t of w.towns) expect(t.pop).toBeGreaterThan(t.basePop * 0.8);
+    runMonths(w, 60, sensible);
+    expect(w.over).toBeNull();
+    expect(w.companyValue()).toBeGreaterThan(CONFIG.startCash * 1.3);
+    const bad = new World(GREATER, 4);
+    runMonths(bad, 60, reckless);
+    expect(bad.over).not.toBeNull();
+  }, 120_000);
+});

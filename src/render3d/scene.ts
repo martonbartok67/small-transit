@@ -13,12 +13,15 @@ import {
   HemisphereLight,
   InstancedMesh,
   Matrix4,
+  MeshBasicMaterial,
   Mesh,
   MeshStandardMaterial,
   NormalBlending,
   Object3D,
   PCFSoftShadowMap,
   Points,
+  PointsMaterial,
+  AdditiveBlending,
   Quaternion,
   Scene,
   ShaderMaterial,
@@ -38,6 +41,10 @@ import { Camera } from '../ui/camera';
 import type { Editor } from '../ui/editor';
 import {
   buildingMeshes,
+  hedgeMeshes,
+  lampMeshes,
+  terrainTime,
+  type Lamps,
   industryModel,
   Ribbons,
   resample,
@@ -52,7 +59,9 @@ import {
 } from './build';
 import { HeightField, WATER_Y } from './height';
 import { Overlay } from './overlay';
+import { Traffic } from './traffic';
 import {
+  farmFields,
   ballastTexture,
   detailTexture,
   facadeTextures,
@@ -249,6 +258,11 @@ export class Renderer3D {
   private stopObjs = new Map<number, { obj: Group; stop: Stop }>();
   private seenStops = new Set<number>();
   private trees: Trees | null = null;
+  private traffic = new Traffic();
+  private lamps: Lamps | null = null;
+  private lampGlow: Points | null = null;
+  private lineKey = '';
+  private lineGroup = new Group();
   private treeKey = '';
   /** Street, road and track centre lines, for lining stops up with what they stand on. */
   private guides: { ax: number; ay: number; bx: number; by: number; kind: 'street' | 'road' | 'rail' }[] = [];
@@ -288,7 +302,7 @@ export class Renderer3D {
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 1.2;
-    this.scene.add(this.sun, this.sun.target, this.hemi, this.land, this.ways, this.stops);
+    this.scene.add(this.sun, this.sun.target, this.hemi, this.land, this.ways, this.stops, this.lineGroup);
     this.scene.fog = new Fog(0xbcd3e6, 4000, 20000);
 
     const dark = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.4 });
@@ -300,6 +314,7 @@ export class Renderer3D {
       dark: new Parts(dark, new CylinderGeometry(0.5, 0.5, 1, 10)),
     };
     for (const p of Object.values(this.parts)) this.scene.add(p.mesh);
+    this.scene.add(this.traffic.bodies, this.traffic.cabins, this.traffic.lights);
     this.puffs = new Puffs(this.tex.puff);
     this.scene.add(this.puffs.points);
     this.overlayCanvas = overlayCanvas;
@@ -350,6 +365,7 @@ export class Renderer3D {
     this.cam.heightAt = hf.at;
     this.loupeCam.heightAt = hf.at;
     this.land.add(terrainMesh(hf, groundTexture(world, hf), this.tex.detail));
+    this.land.add(hedgeMeshes(hf, farmFields(world)));
     this.water = waterMesh(hf, this.tex.water);
     this.land.add(this.water);
     this.trees = treeMeshes(world, hf);
@@ -381,6 +397,17 @@ export class Renderer3D {
     this.streets.receiveShadow = true;
     r.receiveShadow = true;
     this.scene.add(this.streets);
+    // Street lamps, and the soft pools of light they give at night.
+    if (this.lamps) dispose(this.lamps.group);
+    if (this.lampGlow) dispose(this.lampGlow);
+    this.lamps = lampMeshes(world, hf, segs);
+    this.scene.add(this.lamps.group);
+    const g = new BufferGeometry().setFromPoints(this.lamps.points);
+    this.lampGlow = new Points(
+      g,
+      new PointsMaterial({ map: this.tex.puff, color: 0xffc46b, size: 46, transparent: true, opacity: 0, depthWrite: false, blending: AdditiveBlending, toneMapped: false }),
+    );
+    this.scene.add(this.lampGlow);
   }
 
   private syncWays(world: World): void {
@@ -537,6 +564,42 @@ export class Renderer3D {
           }
         }
       }
+    }
+  }
+
+  /**
+   * Line colours as ribbons lying on their track or road, under vehicles and behind buildings.
+   * Their width follows the zoom in steps so they stay readable from far away.
+   */
+  private syncLines(world: World, editor: Editor): void {
+    const skip = editor.preview()?.lineId ?? null;
+    const bucket = Math.round(Math.log2(this.cam.zoom) * 3);
+    const key = `${world.networkVersion}:${world.seed}:${editor.selectedLine}:${this.layer}:${skip}:${bucket}:${world.lines.map((l) => l.color).join()}`;
+    if (key === this.lineKey) return;
+    this.lineKey = key;
+    for (const c of [...this.lineGroup.children]) dispose(c);
+    const hf = this.hf!;
+    const z = 2 ** (bucket / 3);
+    for (const line of world.lines) {
+      if (line.id === skip) continue;
+      const selected = line.id === editor.selectedLine;
+      if (this.layer !== 'lines' && !selected) continue;
+      const w = Math.max(3.5, (selected ? 7 : 4.2) / z);
+      const opacity = selected || editor.selectedLine < 0 ? 0.95 : 0.35;
+      const casing = new Ribbons();
+      const band = new Ribbons();
+      for (const seg of line.segs) {
+        casing.add(seg.path, w * 1.7, 2.2, hf.deck, 1e9);
+        band.add(seg.path, w, 2.6, hf.deck, 1e9);
+      }
+      const mk = (r: Ribbons, color: string | number, a: number, level: number) => {
+        const m = layered(new MeshBasicMaterial({ color, transparent: true, opacity: a, depthWrite: false, toneMapped: false }), level);
+        const mesh = new Mesh(r.geometry(), m);
+        mesh.renderOrder = level;
+        this.lineGroup.add(mesh);
+      };
+      mk(casing, selected ? 0xffffff : 0x0c1116, selected ? 0.55 * opacity : 0.45 * opacity, 8);
+      mk(band, THEME.lines[line.color], opacity, 9);
     }
   }
 
@@ -716,6 +779,8 @@ export class Renderer3D {
     for (const m of this.buildings?.glow ?? []) m.emissiveIntensity = this.night * 1.8;
     this.glass.emissiveIntensity = this.night * 0.9;
     for (const i of this.industries) for (const l of i.lamps) l.emissiveIntensity = this.night * 2.5;
+    if (this.lamps) this.lamps.heads.color.set(0x555a60).lerp(new Color(0xffe2a0), smooth(0.3, 0.7, this.night));
+    if (this.lampGlow) (this.lampGlow.material as PointsMaterial).opacity = smooth(0.35, 0.8, this.night) * 0.75;
     this.puffs.material.uniforms.uColor.value.set(0xf0f0f0).lerp(new Color(0x6c7688), this.night);
   }
 
@@ -732,6 +797,7 @@ export class Renderer3D {
     this.syncGuides(world);
     this.syncStops(world);
     this.syncTrees(world);
+    this.syncLines(world, editor);
     this.syncGhost(world, editor);
     const running = world.time !== this.lastSim;
     const simDt = running && this.lastSim >= 0 ? Math.min(0.5, world.time - this.lastSim) : 0;
@@ -754,6 +820,10 @@ export class Renderer3D {
       for (const ind of this.industries) for (const s of ind.smoke) this.puffs.emit(s, 14, 5, 12);
     }
     this.puffs.update(dt);
+    terrainTime.value = now / 1000;
+    this.traffic.sync(world);
+    const avoid = world.vehicles.filter((v) => v.type.mode === 'road').map((v) => vehiclePose(v).p);
+    this.traffic.update(simDt > 0 ? dt : 0, this.hf!, this.cam.zoom, this.night, avoid);
     if (this.water) (this.water.material as MeshStandardMaterial).normalMap!.offset.set((now / 60000) % 1, (now / 90000) % 1);
     this.drawVehicles(world, emit);
 
@@ -766,6 +836,7 @@ export class Renderer3D {
     const odpr = this.overlayCanvas.width / Math.max(1, this.w);
     ctx.setTransform(odpr, 0, 0, odpr, 0, 0);
     ctx.clearRect(0, 0, this.w, this.h);
+    this.overlay.insets = this.insets;
     this.overlay.draw(world, editor, this.cam, this.layer, now);
     if (editor.editing && editor.touch) this.drawLoupe(world, editor, now);
   }

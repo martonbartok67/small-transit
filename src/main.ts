@@ -4,6 +4,7 @@ import { Renderer3D } from './render3d/scene';
 import { CONFIG } from './sim/config';
 import { Economy } from './sim/economy';
 import { v } from './sim/geom';
+import { GREATER } from './sim/maps/greater';
 import { VALLEY } from './sim/maps/valley';
 import { vehiclePose } from './sim/vehicles';
 import { money, World } from './sim/world';
@@ -13,7 +14,7 @@ import { Hud, LAYERS, MONTHS } from './ui/hud';
 
 const STEP = 1 / 60;
 const canvas = document.getElementById('game') as HTMLCanvasElement;
-const cam = new Camera(VALLEY.halfW, VALLEY.halfH);
+const cam = new Camera(GREATER.halfW, GREATER.halfH);
 const overlayCanvas = document.getElementById('overlay') as HTMLCanvasElement;
 /** The 3D view, or the original 2D map where WebGL is unavailable. */
 function makeRenderer(): Renderer | Renderer3D {
@@ -29,7 +30,7 @@ const renderer = makeRenderer();
 const audio = new Audio();
 
 const SAVE_KEY = 'st-save';
-const newWorld = () => new World(VALLEY, (Math.random() * 2 ** 31) | 0);
+const newWorld = () => new World(GREATER, (Math.random() * 2 ** 31) | 0);
 let world = newWorld();
 let speed = 0;
 let speedBeforeHelp = 1;
@@ -115,7 +116,9 @@ const hud = new Hud(document.getElementById('hud')!, {
     if (storage.get('st-help-seen') !== '1') hud.openHelp();
   },
   resume: () => {
-    const w = World.load(VALLEY, storage.get(SAVE_KEY) ?? '');
+    // Companies started before the map grew keep playing on the original valley.
+    const json = storage.get(SAVE_KEY) ?? '';
+    const w = World.load(GREATER, json) ?? World.load(VALLEY, json);
     if (!w || w.over) {
       storage.remove(SAVE_KEY);
       saved = false;
@@ -158,6 +161,7 @@ const hud = new Hud(document.getElementById('hud')!, {
 function begin(w: World): void {
   audio.unlock();
   world = w;
+  cam.setBounds(w.map.halfW, w.map.halfH);
   editor.cancel();
   editor.tool = 'select';
   hud.openSheet(null);

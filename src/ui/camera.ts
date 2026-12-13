@@ -38,6 +38,13 @@ export class Camera {
     private halfH: number,
   ) {}
 
+  /** The map's half size, when another map is loaded. */
+  setBounds(halfW: number, halfH: number): void {
+    this.halfW = halfW;
+    this.halfH = halfH;
+    this.clamp();
+  }
+
   setViewport(x: number, y: number, w: number, h: number, cw = x + w, ch = y + h): void {
     this.viewport = { x, y, w: Math.max(1, w), h: Math.max(1, h) };
     this.canvas = { w: Math.max(1, cw), h: Math.max(1, ch) };

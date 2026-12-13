@@ -1,7 +1,6 @@
 import { THEME, type Layer } from '../render/renderer';
 import { CARGO_LABEL, CONFIG } from '../sim/config';
 import type { Vec2 } from '../sim/geom';
-import { townRadius } from '../sim/towns';
 import { money, type World } from '../sim/world';
 import type { Camera } from '../ui/camera';
 import { lineHandles, type Editor } from '../ui/editor';
@@ -204,18 +203,7 @@ export class Overlay {
       const selected = line.id === editor.selectedLine;
       if (layer !== 'lines' && !selected) continue;
       const lw = selected ? 6 : 3.5;
-      const alpha = selected || editor.selectedLine < 0 ? 0.92 : 0.4;
-      ctx.beginPath();
-      for (const seg of line.segs) this.path(seg.path);
-      ctx.globalAlpha = alpha * 0.55;
-      ctx.strokeStyle = 'rgba(10,14,18,0.9)';
-      ctx.lineWidth = lw + 3;
-      ctx.stroke();
-      ctx.globalAlpha = alpha;
-      ctx.strokeStyle = THEME.lines[line.color];
-      ctx.lineWidth = lw;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
+      // The line itself is drawn in 3D on its track or road; only its end handles are drawn here.
       if (editor.tool !== 'select') continue;
       for (const h of lineHandles(line, editor.handleLength())) {
         if (this.cam.depth(h.base) <= 0 || this.cam.depth(h.tip) <= 0) continue;
@@ -351,7 +339,7 @@ export class Overlay {
   private stopMarkers(world: World, now: number): void {
     const ctx = this.ctx;
     for (const s of world.stops) {
-      if (world.waitingTotal(s) < CONFIG.stop[s.mode].capacity * 0.9) continue;
+      if (world.waitingTotal(s) < CONFIG.stop[s.mode].capacity * 0.9 || (this.fade.get(`s${s.id}`) ?? 0) > 0.5) continue;
       const p = this.shows(s.pos, this.hf().at(s.pos.x, s.pos.y) + 24, 20);
       if (!p) continue;
       const r = 6 * (0.85 + 0.15 * Math.sin(now / 200));
@@ -365,84 +353,139 @@ export class Overlay {
     }
   }
 
-  /** A rounded glass pill with a title and an optional second line. */
-  private pill(x: number, y: number, title: string, sub: string | null, accent: string | null, big: boolean): void {
+  /** Size of a label pill, for layout. */
+  private measure(title: string, sub: string | null, accent: boolean, big: boolean): { w: number; h: number } {
     const ctx = this.ctx;
-    const tf = big ? '800 14px system-ui, sans-serif' : '700 11.5px system-ui, sans-serif';
-    const sf = big ? '600 11px system-ui, sans-serif' : '600 10.5px system-ui, sans-serif';
-    ctx.font = tf;
+    ctx.font = big ? '800 14px system-ui, sans-serif' : '700 11.5px system-ui, sans-serif';
     const tw = ctx.measureText(title).width;
-    ctx.font = sf;
+    ctx.font = big ? '600 11px system-ui, sans-serif' : '600 10.5px system-ui, sans-serif';
     const sw = sub ? ctx.measureText(sub).width : 0;
-    const dot = accent ? 12 : 0;
-    const w = Math.max(tw, sw) + 18 + dot;
-    const h = sub ? (big ? 38 : 33) : big ? 24 : 21;
+    return { w: Math.max(tw, sw) + 18 + (accent ? 13 : 0), h: sub ? (big ? 38 : 33) : big ? 24 : 21 };
+  }
+
+  /** A rounded glass pill with a title, an optional second line and a pointer down to its place. */
+  private pill(x: number, y: number, title: string, sub: string | null, accent: string | null, big: boolean, badge: string | null = null): void {
+    const ctx = this.ctx;
+    const { w, h } = this.measure(title, sub, !!accent, big);
     const left = x - w / 2;
-    const top = y - h;
-    ctx.fillStyle = 'rgba(18,23,27,0.78)';
+    const top = y - h - 6;
+    ctx.shadowColor = 'rgba(0,0,0,0.35)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = 'rgba(18,23,27,0.84)';
     ctx.beginPath();
     ctx.roundRect(left, top, w, h, 9);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    // A pointer down to the place.
-    ctx.fillStyle = 'rgba(18,23,27,0.78)';
+    ctx.shadowColor = 'transparent';
     ctx.beginPath();
-    ctx.moveTo(x - 5, y);
-    ctx.lineTo(x + 5, y);
-    ctx.lineTo(x, y + 6);
+    ctx.moveTo(x - 5, top + h);
+    ctx.lineTo(x + 5, top + h);
+    ctx.lineTo(x, top + h + 6);
     ctx.closePath();
     ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(left + 0.5, top + 0.5, w - 1, h - 1, 9);
+    ctx.stroke();
     if (accent) {
       ctx.fillStyle = accent;
       ctx.beginPath();
       ctx.arc(left + 13, top + (sub ? 12 : h / 2), 4, 0, Math.PI * 2);
       ctx.fill();
     }
+    const tx = left + 9 + (accent ? 13 : 0);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#fff';
-    ctx.font = tf;
-    ctx.fillText(title, left + 9 + dot, top + (sub ? (big ? 13 : 11.5) : h / 2 + 0.5));
+    ctx.font = big ? '800 14px system-ui, sans-serif' : '700 11.5px system-ui, sans-serif';
+    ctx.fillText(title, tx, top + (sub ? (big ? 13 : 11.5) : h / 2 + 0.5));
     if (sub) {
-      ctx.font = sf;
+      ctx.font = big ? '600 11px system-ui, sans-serif' : '600 10.5px system-ui, sans-serif';
       ctx.fillStyle = accent ?? '#c8d2c0';
-      ctx.fillText(sub, left + 9 + dot, top + (big ? 27 : 24));
+      ctx.fillText(sub, tx, top + (big ? 27 : 24));
+    }
+    if (badge) {
+      // A red count on the corner: people waiting at a crowded stop.
+      ctx.font = '800 10px system-ui, sans-serif';
+      const bw = Math.max(18, ctx.measureText(badge).width + 10);
+      ctx.fillStyle = THEME.bad;
+      ctx.beginPath();
+      ctx.roundRect(left + w - bw / 2 - 2, top - 8, bw, 16, 8);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'center';
+      ctx.fillText(badge, left + w - 2, top + 0.5);
     }
   }
 
+  /** Label opacity by key, eased so labels fade instead of popping. */
+  private fade = new Map<string, number>();
+  /** Screen px the HUD covers at the top and bottom; labels keep out of them. */
+  insets = { top: 64, bottom: 92 };
+
+  /**
+   * Town, industry and stop labels, laid out so they never overlap: the most important first,
+   * anything that would collide with a placed label (or the HUD) waits until there is room.
+   */
   private labels(world: World): void {
-    const ctx = this.ctx;
     const z = this.cam.zoom;
+    type Cand = { key: string; prio: number; x: number; y: number; title: string; sub: string | null; accent: string | null; big: boolean; badge: string | null };
+    const cands: Cand[] = [];
     for (const t of world.towns) {
-      const p = this.shows(t.center, this.hf().at(t.center.x, t.center.y) + 40 + townRadius(t.pop) * 0.1, 80);
-      if (!p) continue;
-      this.pill(p.x, p.y - 4, t.name, t.pop.toLocaleString('en-US'), null, true);
+      const p = this.shows(t.center, this.hf().at(t.center.x, t.center.y) + 50, 80);
+      if (p) cands.push({ key: `t${t.id}`, prio: 0, x: p.x, y: p.y, title: t.name, sub: t.pop.toLocaleString('en-US'), accent: null, big: true, badge: null });
     }
     if (z >= 0.12) {
       for (const ind of world.industries) {
         const p = this.shows(ind.pos, this.hf().at(ind.pos.x, ind.pos.y) + 70, 80);
-        if (!p) continue;
         const out = ind.accepts ? ind.receivedLast : ind.rate;
-        this.pill(p.x, p.y, ind.name, `${CARGO_LABEL[ind.produces]} ${Math.round(out)}/mo`, THEME.cargo[ind.produces], false);
+        if (p) cands.push({ key: `i${ind.id}`, prio: 1, x: p.x, y: p.y, title: ind.name, sub: `${CARGO_LABEL[ind.produces]} ${Math.round(out)}/mo`, accent: THEME.cargo[ind.produces], big: false, badge: null });
       }
     }
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
     for (const s of world.stops) {
-      if (z < (s.mode === 'rail' ? 0.25 : 0.6)) continue;
-      const p = this.shows(s.pos, this.hf().at(s.pos.x, s.pos.y), 60);
+      if (z < (s.mode === 'rail' ? 0.3 : 0.75)) continue;
+      const p = this.shows(s.pos, this.hf().at(s.pos.x, s.pos.y) + (s.mode === 'rail' ? 26 : 16), 60);
       if (!p) continue;
       const n = Math.round(world.waitingTotal(s));
-      const text = n ? `${s.name} · ${n}` : s.name;
-      ctx.font = '600 11px system-ui, sans-serif';
-      ctx.lineWidth = 3.5;
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = 'rgba(20,24,27,0.85)';
-      ctx.strokeText(text, p.x, p.y + 22);
-      ctx.fillStyle = '#fff';
-      ctx.fillText(text, p.x, p.y + 22);
+      const full = world.waitingTotal(s) >= CONFIG.stop[s.mode].capacity * 0.9;
+      cands.push({
+        key: `s${s.id}`,
+        prio: s.mode === 'rail' ? 2 : 3,
+        x: p.x,
+        y: p.y,
+        title: s.name,
+        sub: n ? `${n} waiting` : null,
+        accent: s.mode === 'rail' ? '#e9ecef' : THEME.busStop,
+        big: false,
+        badge: full ? '!' : null,
+      });
     }
+    // Most important first; among equals, nearer the camera (lower on screen) first.
+    cands.sort((a, b) => a.prio - b.prio || b.y - a.y);
+    const placed: { l: number; t: number; r: number; b: number }[] = [];
+    const shown = new Set<string>();
+    for (const c of cands) {
+      const { w, h } = this.measure(c.title, c.sub, !!c.accent, c.big);
+      const box = { l: c.x - w / 2 - 4, t: c.y - h - 12, r: c.x + w / 2 + 4, b: c.y + 2 };
+      if (box.t < this.insets.top + 4 || box.b > this.h - this.insets.bottom - 4) continue;
+      // Never cut a label at the screen edge: hide it (its stop marker stays) instead.
+      if (box.l < 6 || box.r > this.w - 6) continue;
+      if (placed.some((o) => box.l < o.r && box.r > o.l && box.t < o.b && box.b > o.t)) continue;
+      placed.push(box);
+      shown.add(c.key);
+    }
+    const ctx = this.ctx;
+    for (const c of cands) {
+      const a0 = this.fade.get(c.key) ?? 0;
+      const a = shown.has(c.key) ? Math.min(1, a0 + 0.15) : Math.max(0, a0 - 0.25);
+      this.fade.set(c.key, a);
+      if (a < 0.02) continue;
+      ctx.globalAlpha = a;
+      this.pill(c.x, c.y, c.title, c.sub, c.accent, c.big, c.badge);
+    }
+    ctx.globalAlpha = 1;
+    const live = new Set(cands.map((c) => c.key));
+    for (const k of this.fade.keys()) if (!live.has(k)) this.fade.delete(k);
   }
 }
