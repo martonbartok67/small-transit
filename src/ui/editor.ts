@@ -4,6 +4,7 @@ import type { Industry, Line, Mode, Stop, Town, Vehicle } from '../sim/types';
 import { vehiclePose } from '../sim/vehicles';
 import type { World } from '../sim/world';
 import type { Camera } from './camera';
+import { buzz } from './settings';
 
 export type Tool = 'select' | 'rail' | 'road' | 'bulldoze';
 
@@ -229,7 +230,7 @@ export class Editor {
     this.lastHover = hover;
     if (hover === null) return;
     // A small tick each time the line clicks onto a stop.
-    if (typeof navigator !== 'undefined') navigator.vibrate?.(6);
+    buzz(6);
     if (e.kind === 'segment') this.enterSegment(e, hover);
     else if (e.kind === 'new' || e.kind === 'extend') this.enterEnd(e, hover);
   }
@@ -307,7 +308,7 @@ export class Editor {
     if (this.tool === 'rail' || this.tool === 'road') {
       const r = w.placeStop(this.tool, this.cursor);
       if (typeof r === 'string') this.ev.toast(r);
-      else if (typeof navigator !== 'undefined') navigator.vibrate?.(12);
+      else buzz(12);
       return;
     }
     if (this.tool === 'bulldoze') {

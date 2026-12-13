@@ -11,6 +11,8 @@ import { money, World } from './sim/world';
 import { Camera } from './ui/camera';
 import { Editor } from './ui/editor';
 import { Hud, LAYERS, MONTHS } from './ui/hud';
+import { Menus, type SaveMeta } from './ui/menus';
+import { buzz, DIFFICULTY, saveSettings, settings } from './ui/settings';
 
 const STEP = 1 / 60;
 const canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -30,8 +32,57 @@ const renderer = makeRenderer();
 const audio = new Audio();
 
 const SAVE_KEY = 'st-save';
-const newWorld = () => new World(GREATER, (Math.random() * 2 ** 31) | 0);
-let world = newWorld();
+const META_KEY = 'st-meta';
+const DEMO_SEED = 77;
+
+/** The world behind the title screen: a small running network for the flyover. */
+function demoWorld(): World {
+  const w = new World(GREATER, DEMO_SEED);
+  w.econ.cash = 1e9;
+  try {
+    const st = (m: 'rail' | 'road', x: number, y: number) => {
+      const s = w.placeStop(m, v(x, y));
+      return typeof s === 'string' ? null : s;
+    };
+    const line = (m: 'rail' | 'road', stops: (ReturnType<typeof st>)[], n: number) => {
+      if (stops.some((s) => !s)) return;
+      const l = w.commitLine(null, m, stops.map((s) => s!.id), false);
+      if (typeof l === 'string') return;
+      for (let i = 0; i < n; i++) w.addVehicle(l.id, 'pax');
+    };
+    const a = st('rail', -1700, -820);
+    const e = st('rail', -280, 760);
+    const c = st('rail', 2050, -250);
+    line('rail', [a, e], 2);
+    line('rail', [e, c], 2);
+    line('road', [st('road', -1800, -700), st('road', -1600, -1000), st('road', -1900, -950)], 2);
+    line('road', [st('road', -150, 650), st('road', -420, 900), st('road', -100, 950)], 2);
+    // Let the vehicles spread out along their lines.
+    for (let i = 0; i < 60 * 20; i++) w.step(1 / 60);
+  } catch {
+    /* an empty valley still makes a fine backdrop */
+  }
+  return w;
+}
+
+/** Camera shots for the title flyover: where to look, how close, and the starting heading. */
+const SHOTS = [
+  { p: v(-1700, -840), zoom: 1.25, yaw: 0.5 },
+  { p: v(-1050, -60), zoom: 0.55, yaw: -0.4 },
+  { p: v(-260, 780), zoom: 1.0, yaw: 2.2 },
+  { p: v(1000, 300), zoom: 0.3, yaw: 0.9 },
+  { p: v(2050, -260), zoom: 0.9, yaw: -1.6 },
+];
+const SHOT_SECONDS = 12;
+let shot = 0;
+let shotTime = 0;
+function frameShot(i: number): void {
+  const s = SHOTS[i % SHOTS.length];
+  cam.yaw = s.yaw;
+  cam.lookAt(s.p, s.zoom);
+}
+
+let world = demoWorld();
 let speed = 0;
 let speedBeforeHelp = 1;
 let started = false;
@@ -76,10 +127,27 @@ function persist(): void {
     return;
   }
   saved = storage.set(SAVE_KEY, world.save());
+  if (saved) storage.set(META_KEY, JSON.stringify(saveMeta()));
   if (!saved && !saveWarned) {
     saveWarned = true;
     hud.toast('Could not save: browser storage is unavailable or full.', 4000);
   }
+}
+
+let company = storage.get('st-company') || 'Valley Transit Co.';
+function saveMeta(): SaveMeta {
+  const { year, month } = world.date();
+  return { name: company, map: world.map.name, date: `${MONTHS[month]} ${year}`, cash: world.econ.cash, value: world.companyValue() };
+}
+function readMeta(): SaveMeta | null {
+  if (!saved) return null;
+  try {
+    const m = JSON.parse(storage.get(META_KEY) ?? 'null');
+    if (m && typeof m.name === 'string') return m;
+  } catch {
+    /* fall through */
+  }
+  return { name: company, map: '', date: 'Saved game', cash: NaN, value: NaN };
 }
 
 const editor = new Editor(() => world, cam, {
@@ -91,7 +159,7 @@ const editor = new Editor(() => world, cam, {
   lineCreated: (l) => {
     hud.openSheet({ kind: 'line', id: l.id });
     hud.toast(`${l.name} built. Buy ${l.mode === 'rail' ? 'a train or a freight train' : 'a bus or a truck'} to start service.`, 3500);
-    navigator.vibrate?.(8);
+    buzz(8);
   },
   toast: (m) => hud.toast(m),
 });
@@ -110,31 +178,18 @@ const hud = new Hud(document.getElementById('hud')!, {
       hud.toast(`Tap the map to build ${label} (${money(CONFIG.stop[editor.tool].price)}). Inside a dashed ring it also serves that industry.`, 3500);
     }
   },
-  start: () => {
-    begin(newWorld());
-    persist();
-    if (storage.get('st-help-seen') !== '1') hud.openHelp();
+  settings: () => {
+    speedBeforeMenu = speed;
+    speed = 0;
+    menus.openSettings();
   },
-  resume: () => {
-    // Companies started before the map grew keep playing on the original valley.
-    const json = storage.get(SAVE_KEY) ?? '';
-    const w = World.load(GREATER, json) ?? World.load(VALLEY, json);
-    if (!w || w.over) {
-      storage.remove(SAVE_KEY);
-      saved = false;
-      hud.toast('That save could not be read. Start a new company.', 3500);
-      return;
-    }
-    begin(w);
-    const { year, month } = w.date();
-    hud.toast(`Welcome back. ${MONTHS[month]} ${year}, ${money(w.econ.cash)} in the bank.`, 3000);
-  },
+  quit: () => toTitle(),
   helpToggled: (open) => {
     if (open) {
       speedBeforeHelp = speed;
       speed = 0;
     } else {
-      speed = started ? speedBeforeHelp || 1 : 0;
+      speed = started && !menus.open ? speedBeforeHelp || 1 : speed;
       storage.set('st-help-seen', '1');
     }
   },
@@ -158,6 +213,80 @@ const hud = new Hud(document.getElementById('hud')!, {
   },
 });
 
+let speedBeforeMenu = 1;
+const MAPS = [
+  { def: GREATER, label: 'Greater Valley', blurb: 'Ten towns, two lakes, a long river' },
+  { def: VALLEY, label: 'Classic Valley', blurb: 'Six towns, compact and quick' },
+];
+const menus = new Menus(document.getElementById('menus')!, MAPS, settings, {
+  start: (g) => {
+    company = g.name;
+    storage.set('st-company', company);
+    const w = new World(g.map, ((Math.random() * 2 ** 31) | 0) || 1);
+    w.econ.cash = DIFFICULTY[g.difficulty].cash;
+    menus.dip(() => {
+      menus.hide();
+      begin(w);
+      persist();
+      if (storage.get('st-help-seen') !== '1') hud.openHelp();
+    });
+  },
+  resume: () => {
+    // Companies started before the map grew keep playing on the original valley.
+    const json = storage.get(SAVE_KEY) ?? '';
+    const w = World.load(GREATER, json) ?? World.load(VALLEY, json);
+    if (!w || w.over) {
+      storage.remove(SAVE_KEY);
+      saved = false;
+      hud.toast('That save could not be read. Start a new company.', 3500);
+      menus.title(null);
+      return;
+    }
+    menus.dip(() => {
+      menus.hide();
+      begin(w);
+      const { year, month } = w.date();
+      hud.toast(`Welcome back. ${MONTHS[month]} ${year}, ${money(w.econ.cash)} in the bank.`, 3000);
+    });
+  },
+  help: () => hud.openHelp(),
+  settingsChanged: () => {
+    saveSettings();
+    applySettings();
+  },
+  toTitle: () => toTitle(),
+  closed: () => {
+    if (started && !world.over) speed = speedBeforeMenu || 1;
+  },
+});
+
+function applySettings(): void {
+  audio.muted = !settings.sound;
+  if (renderer instanceof Renderer3D) {
+    renderer.setGraphics(settings.graphics);
+    renderer.trafficOn = settings.traffic;
+  }
+}
+applySettings();
+
+/** Leave the game for the title screen and its flyover. */
+function toTitle(): void {
+  persist();
+  menus.dip(() => {
+    started = false;
+    editor.cancel();
+    editor.tool = 'select';
+    hud.openSheet(null);
+    world = demoWorld();
+    cam.setBounds(world.map.halfW, world.map.halfH);
+    shot = 0;
+    shotTime = 0;
+    frameShot(0);
+    speed = 1;
+    menus.title(readMeta());
+  });
+}
+
 function begin(w: World): void {
   audio.unlock();
   world = w;
@@ -169,6 +298,7 @@ function begin(w: World): void {
   started = true;
   speed = 1;
   follow = -1;
+  hud.company = company;
 }
 
 // ---------- input: one finger edits or pans, two fingers pinch and pan ----------
@@ -183,7 +313,7 @@ const midDist = () => {
 };
 
 canvas.addEventListener('pointerdown', (e) => {
-  if (!started || world.over || hud.helpOpen) return;
+  if (!started || world.over || hud.helpOpen || menus.open) return;
   audio.unlock();
   if (follow >= 0) {
     follow = -1;
@@ -253,7 +383,7 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') hud.closeHelp();
     return;
   }
-  if (!started || world.over) return;
+  if (!started || world.over || menus.open) return;
   if (e.code === 'Space') {
     e.preventDefault();
     speed = speed === 0 ? 1 : 0;
@@ -288,8 +418,22 @@ let acc = 0;
 function frame(now: number) {
   const elapsed = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (started && !world.over) {
-    acc += elapsed * speed;
+  if (!started && !menus.open) menus.title(readMeta());
+  if (!started) {
+    // Title flyover: a slow turn around each shot, with a dip to black between them.
+    shotTime += elapsed;
+    cam.rotateAt(cam.cx, cam.cy, elapsed * 0.035);
+    if (shotTime > SHOT_SECONDS) {
+      shotTime = -1;
+      menus.dip(() => {
+        shot++;
+        shotTime = 0;
+        frameShot(shot);
+      });
+    }
+  }
+  if (!world.over && (started || menus.current === 'title' || menus.current === 'setup' || menus.current === 'settings')) {
+    acc += elapsed * (started ? speed : 1);
     let steps = 0;
     while (acc >= STEP && steps < 20) {
       world.step(STEP);
@@ -298,10 +442,11 @@ function frame(now: number) {
     }
     if (steps === 20) acc = 0;
   }
+  if (!started) world.events.length = 0;
   for (const ev of world.events) {
     if (ev.type === 'warning') {
       hud.toast(ev.text, 5000);
-      navigator.vibrate?.([30, 80, 30]);
+      buzz([30, 80, 30]);
     } else if (ev.type === 'monthEnd') {
       if (Economy.net(world.econ.last) > 0) audio.weekEnd();
       persist();
@@ -312,20 +457,36 @@ function frame(now: number) {
       audio.gameOver();
       editor.cancel();
       hud.openSheet(null);
+      const end = world.date();
+      menus.bankrupt({
+        name: company,
+        from: `${MONTHS[0]} ${CONFIG.startYear}`,
+        to: `${MONTHS[end.month]} ${end.year}`,
+        passengers: world.delivered,
+        cargo: world.deliveredCargo,
+        lines: world.lines.length,
+        vehicles: world.vehicles.length,
+      });
     }
   }
   world.events.length = 0;
-  hud.update({ world, speed, tool: editor.tool, layer, started, saved }, now);
+  hud.update({ world, speed, tool: editor.tool, layer, started }, now);
   if (follow >= 0) {
     const v = world.vehicles.find((x) => x.id === follow);
     if (v) cam.lookAt(vehiclePose(v).p);
     else follow = -1;
   }
-  renderer.layer = layer;
-  renderer.insets = hud.insets();
+  const title = !started;
+  renderer.layer = title ? 'plain' : layer;
+  renderer.insets = title ? { top: 0, bottom: 0 } : hud.insets();
+  if (renderer instanceof Renderer3D) {
+    renderer.cinematic = title;
+    renderer.holdTime = title ? 0.47 : null;
+  }
   renderer.draw(world, editor, now);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { get world() { return world; }, cam, renderer, editor, hud } });
+frameShot(0);
+if (import.meta.env.DEV) Object.assign(window, { __game: { get world() { return world; }, cam, renderer, editor, hud, menus } });

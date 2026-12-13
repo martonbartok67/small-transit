@@ -337,22 +337,48 @@ export class Renderer3D {
     o.height = Math.round(this.h * odpr);
   }
 
-  /** Lower the quality a step when frames take too long for a while. */
+  /** Lower the quality a step when frames take too long for a while (only in auto mode). */
   private adapt(dt: number): void {
+    if (!this.autoQuality) return;
     this.frameTimes.push(dt);
     if (this.frameTimes.length < 120) return;
     const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
     this.frameTimes.length = 0;
-    if (avg > 0.034 && this.quality !== 'low') {
-      this.quality = this.quality === 'high' ? 'medium' : 'low';
-      this.gl.shadowMap.enabled = this.quality === 'medium';
-      this.sun.shadow.mapSize.set(1024, 1024);
-      if (this.quality === 'low') this.sun.castShadow = false;
-      this.sun.shadow.map?.dispose();
-      this.sun.shadow.map = null;
-      this.resize();
-    }
+    if (avg > 0.034 && this.quality !== 'low') this.applyQuality(this.quality === 'high' ? 'medium' : 'low');
   }
+
+  private applyQuality(q: 'high' | 'medium' | 'low'): void {
+    if (q === this.quality) return;
+    this.quality = q;
+    this.gl.shadowMap.enabled = q !== 'low';
+    this.sun.castShadow = q !== 'low';
+    this.sun.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
+    this.sun.shadow.map?.dispose();
+    this.sun.shadow.map = null;
+    // Shadow support is baked into each shader: recompile them.
+    this.scene.traverse((o) => {
+      const m = (o as Mesh).material;
+      if (m) for (const x of Array.isArray(m) ? m : [m]) x.needsUpdate = true;
+    });
+    this.resize();
+  }
+
+  private autoQuality = true;
+  /** Player's graphics choice: auto adapts to the frame rate; the others are fixed. */
+  setGraphics(g: 'auto' | 'high' | 'balanced' | 'saver'): void {
+    this.autoQuality = g === 'auto';
+    this.frameTimes.length = 0;
+    this.applyQuality(g === 'saver' ? 'low' : g === 'balanced' ? 'medium' : 'high');
+  }
+
+  /** Ambient cars on the roads. */
+  set trafficOn(on: boolean) {
+    this.traffic.bodies.visible = this.traffic.cabins.visible = this.traffic.lights.visible = on;
+  }
+
+  /** Title screen: no labels or HUD gaps, and the light held at one time of day (0..1, sunset near 0.5). */
+  cinematic = false;
+  holdTime: number | null = null;
 
   // ---------- building the scene ----------
 
@@ -740,7 +766,7 @@ export class Renderer3D {
 
   private sky = new Color();
   private lighting(dt: number): void {
-    this.dayClock = (this.dayClock + dt) % DAY_SECONDS;
+    this.dayClock = this.holdTime !== null ? this.holdTime * DAY_SECONDS : (this.dayClock + dt) % DAY_SECONDS;
     const ph = this.dayClock / DAY_SECONDS;
     const a = ph * Math.PI * 2;
     // Sun rises at ph = 0, sets at 0.5; the night half is shortened by a high moon.
@@ -837,7 +863,7 @@ export class Renderer3D {
     ctx.setTransform(odpr, 0, 0, odpr, 0, 0);
     ctx.clearRect(0, 0, this.w, this.h);
     this.overlay.insets = this.insets;
-    this.overlay.draw(world, editor, this.cam, this.layer, now);
+    if (!this.cinematic) this.overlay.draw(world, editor, this.cam, this.layer, now);
     if (editor.editing && editor.touch) this.drawLoupe(world, editor, now);
   }
 

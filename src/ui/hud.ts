@@ -58,7 +58,7 @@ export type Sheet =
 const HELP: { title: string; text: string }[] = [
   {
     title: 'Your transport company',
-    text: 'Six towns need passenger service, and farms, forests and an oil well need their cargo moved. Build stations and road stops, join them into lines, and buy vehicles. Every line shows what it earns.',
+    text: 'The valley’s towns need passenger service, and its farms, forests and oil wells need their cargo moved. Build stations and road stops, join them into lines, and buy vehicles. Every line shows what it earns.',
   },
   {
     title: 'Build a line',
@@ -86,8 +86,8 @@ export interface HudCallbacks {
   setSpeed(s: number): void;
   setTool(t: Tool): void;
   setLayer(l: Layer): void;
-  start(): void;
-  resume(): void;
+  settings(): void;
+  quit(): void;
   helpToggled(open: boolean): void;
   sheetChanged(sheet: Sheet | null): void;
   focus(target: { stop?: number; line?: number; town?: number; industry?: number }): void;
@@ -100,8 +100,6 @@ export interface HudState {
   tool: Tool;
   layer: Layer;
   started: boolean;
-  /** A saved company exists that the title screen can continue. */
-  saved: boolean;
 }
 
 /** A rendered sheet: structure (rebuilt only when `key` changes) plus live values patched in place. */
@@ -116,6 +114,7 @@ type Live = { text: string; bad?: boolean };
 
 const FREIGHT_LABEL = (f: Freight) => (f === 'pax' ? 'Passengers' : CARGO_LABEL[f]);
 const pct = (x: number) => `${Math.round(x * 100)}%`;
+const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const round = (x: number) => Math.round(x).toLocaleString('en-US');
 const KIND_NAME: Record<VehicleType['kind'], string> = { train: 'train', freight: 'freight train', bus: 'bus', truck: 'truck' };
 const plural = (n: number, s: string) => `${n} ${s}${n === 1 ? '' : s.endsWith('s') ? 'es' : 's'}`;
@@ -130,6 +129,8 @@ const REFRESH_MS = 250;
 
 /** DOM overlay. Acts on click (so a scroll that starts on a button is not a tap) and never rebuilds a sheet while it is being touched. */
 export class Hud {
+  /** The player's company name, shown on the menu sheet. */
+  company = '';
   private keys = new Map<string, string>();
   private top: HTMLElement;
   private bar: HTMLElement;
@@ -258,10 +259,12 @@ export class Hud {
       case 'layer':
         this.layersOpen = false;
         return this.cb.setLayer(arg as Layer);
-      case 'start':
-        return this.cb.start();
-      case 'resume':
-        return this.cb.resume();
+      case 'settings':
+        this.openSheet(null);
+        return this.cb.settings();
+      case 'quit':
+        this.openSheet(null);
+        return this.cb.quit();
       case 'help':
         this.openSheet(null);
         return this.openHelp();
@@ -427,7 +430,7 @@ export class Hud {
       this.lastRefresh = now;
       this.renderSheet(w);
     }
-    this.renderOverlay(w, s);
+    this.renderOverlay();
   }
 
   private renderSheet(w: World): void {
@@ -503,7 +506,7 @@ export class Hud {
       `<button class="tile" data-act="${go}"><b>${title}</b><small>${sub}</small></button>`;
     return {
       key: `menu|${w.lines.length}|${w.vehicles.length}|${w.news.length}|${lossy}`,
-      title: 'Menu',
+      title: this.company ? esc(this.company) : 'Menu',
       sub: 'Your company at a glance',
       body: `<div class="tiles">
         ${tile('go:finance', 'Finance', `Value ${money(w.companyValue())}`)}
@@ -513,7 +516,9 @@ export class Hud {
         ${tile('go:industries', 'Industries', `${w.industries.length} sites`)}
         ${tile('go:news', 'News', w.news.length ? w.news[w.news.length - 1].text : 'Nothing yet')}
         ${tile('help', 'How to play', 'Six short pages')}
-      </div>`,
+        ${tile('settings', 'Settings', 'Sound, vibration, graphics')}
+      </div>
+      <button class="ghost exit" data-act="quit">Save and exit to title</button>`,
       live: {},
     };
   }
@@ -887,34 +892,8 @@ export class Hud {
 
   // ---------- overlays ----------
 
-  private renderOverlay(w: World, s: HudState): void {
-    let key = 'none';
-    if (this.help !== null) key = `help:${this.help}`;
-    else if (!s.started) key = `start:${s.saved}`;
-    else if (w.over) key = `over:${Math.round(w.delivered)}`;
-    this.set(this.overlay, 'overlay', key, () => {
-      if (this.help !== null) return this.helpCard();
-      if (!s.started)
-        return `<div class="overlay"><div class="card">
-          <h1>Small Transit</h1>
-          <p>Run a transport company in a river valley. Carry passengers between six towns and freight from farms, forests and an oil well, and stay in the black.</p>
-          <div class="actions">${
-            s.saved
-              ? '<button class="primary" data-act="resume">Continue</button><button class="ghost" data-act="start">New company</button>'
-              : '<button class="primary" data-act="start">New company</button>'
-          }<button class="ghost" data-act="help">How to play</button></div>
-          ${s.saved ? '<p class="hint">Your company is saved every month and when you leave. A new company replaces it.</p>' : ''}
-        </div></div>`;
-      if (w.over) {
-        const { year, month } = w.date();
-        return `<div class="overlay"><div class="card">
-          <h2>Bankrupt</h2>
-          <p>Your company closed in ${MONTHS[month]} ${year} after carrying ${round(w.delivered)} passengers and ${round(w.deliveredCargo)} cargo.</p>
-          <div class="actions"><button class="primary" data-act="start">Start again</button></div>
-        </div></div>`;
-      }
-      return '';
-    });
+  private renderOverlay(): void {
+    this.set(this.overlay, 'overlay', this.help !== null ? `help:${this.help}` : 'none', () => (this.help !== null ? this.helpCard() : ''));
   }
 
   private helpCard(): string {

@@ -13,6 +13,8 @@ npm run build    # static build in dist/
 
 ## How to play
 
+- **Title screen:** a flyover of a running valley. **New company** picks a name, a region (Greater Valley: 10 towns; Classic Valley: 6 towns) and a difficulty (Relaxed $3M, Standard $1.5M, Tycoon $750k starting capital). **Settings** (also in the in-game Menu) toggle sound, vibration and town traffic and set graphics to Auto, High, Balanced or Saver.
+
 - **Station / Road stop tools:** tap the map to build. A stop inside the dashed ring around an industry ships and receives its cargo.
 - **Select:** drag from a stop to another stop of the same kind to build a line. Track and roads follow the land: rivers need bridges, hills cost more, and new track through a town clears the houses in its way. Country roads and town streets already exist, so road lines along them are almost free.
 - Drag a line's end bar to extend it, or back to its first stop to make a loop. Drag the middle of a line over a stop to add it, or over its own stop to remove it.
@@ -39,10 +41,10 @@ src/sim/          deterministic simulation, no DOM
   towns.ts        compact towns on a lot grid (street frontage first, downtown), catchment, logistic growth
   economy.ts      cash, loan, monthly and yearly ledgers, history, ticket prices, bankruptcy
   config.ts       every balance number and the vehicle model catalogue
-  maps/valley.ts  the map: rivers, hills, forests, country roads, towns, industries
+  maps/           the maps (greater.ts, valley.ts): rivers, hills, forests, country roads, towns, industries
 src/render3d/     3D renderer: height field, procedural textures, instanced towns, trees and vehicles, screen-space overlay
 src/render/       original Canvas 2D renderer (fallback) and the shared colour theme
-src/ui/           camera, gesture editor, DOM HUD: sheets with a back stack that patch live numbers in place, so they scroll while the game runs
+src/ui/           camera, gesture editor, menus (title, new company, settings, bankruptcy), settings storage, DOM HUD: sheets with a back stack that patch live numbers in place, so they scroll while the game runs
 tests/            unit tests and two bots (sensible, reckless) used for tuning
 ```
 
