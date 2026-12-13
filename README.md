@@ -25,7 +25,8 @@ npm run build    # static build in dist/
 - **Finance:** borrow up to $3M at 5% a year. Three month-ends in a row with negative cash means bankruptcy.
 - **Ticket prices** (in Finance) are set per mode from 50% to 200%. Dearer tickets earn more per rider but fewer people travel (demand × price^-1.5).
 - The game saves every month-end and when you leave the app; the title screen offers **Continue**.
-- Drag empty ground to move the map; pinch or scroll to zoom. Space pauses; 1, 2 and 3 set the speed.
+- Drag empty ground to move the map; pinch or scroll to zoom; twist two fingers (or Q and E) to turn the view. Space pauses; 1, 2 and 3 set the speed.
+- The map is a lit 3D landscape (Three.js) with shadows, a day and night cycle, smoke and lit windows. Quality steps down by itself on slow devices; without WebGL the game falls back to the original 2D map.
 
 ## Architecture
 
@@ -39,7 +40,8 @@ src/sim/          deterministic simulation, no DOM
   economy.ts      cash, loan, monthly and yearly ledgers, history, ticket prices, bankruptcy
   config.ts       every balance number and the vehicle model catalogue
   maps/valley.ts  the map: rivers, hills, forests, country roads, towns, industries
-src/render/       Canvas renderer (patterned terrain, cached roofs when zoomed out)
+src/render3d/     3D renderer: height field, procedural textures, instanced towns, trees and vehicles, screen-space overlay
+src/render/       original Canvas 2D renderer (fallback) and the shared colour theme
 src/ui/           camera, gesture editor, DOM HUD: sheets with a back stack that patch live numbers in place, so they scroll while the game runs
 tests/            unit tests and two bots (sensible, reckless) used for tuning
 ```

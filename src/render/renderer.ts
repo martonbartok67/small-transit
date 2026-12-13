@@ -857,7 +857,7 @@ export class Renderer {
   }
 }
 
-function mainCargo(t: Vehicle): Cargo | null {
+export function mainCargo(t: Vehicle): Cargo | null {
   let best: Cargo | null = null;
   let n = 0;
   for (const g of t.load) {
@@ -870,7 +870,7 @@ function mainCargo(t: Vehicle): Cargo | null {
 }
 
 /** Offset a polyline sideways (positive = left of travel), for parallel tracks and rails. */
-function offsetPath(path: Vec2[], off: number): Vec2[] {
+export function offsetPath(path: Vec2[], off: number): Vec2[] {
   const out: Vec2[] = [];
   for (let i = 0; i < path.length; i++) {
     const a = path[Math.max(0, i - 1)];
@@ -961,7 +961,7 @@ function makePatterns(ctx: CanvasRenderingContext2D): Patterns {
 }
 
 /** Where a building stands and which way its roof ridge runs (along the street it faces). */
-function footprint(h: House): { x: number; y: number; w: number; h: number; vertical: boolean } {
+export function footprint(h: House): { x: number; y: number; w: number; h: number; vertical: boolean } {
   if (h.shop) {
     const s = 17 + h.residents * 0.7;
     return { x: h.pos.x - s / 2, y: h.pos.y - s / 2, w: s, h: s, vertical: false };
@@ -1027,7 +1027,7 @@ function paintBuildings(ctx: CanvasRenderingContext2D, houses: House[], z: numbe
 }
 
 /** Clumps of trees across open country: not in water, forests, towns (at full size), industry yards or on roads. */
-function scatterTrees(world: World): { x: number; y: number; r: number }[] {
+export function scatterTrees(world: World): { x: number; y: number; r: number }[] {
   let seed = 99_991;
   const rnd = () => {
     seed = (seed * 16807) % 2147483647;

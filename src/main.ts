@@ -1,5 +1,6 @@
 import { Audio } from './audio';
 import { Renderer, type Layer } from './render/renderer';
+import { Renderer3D } from './render3d/scene';
 import { CONFIG } from './sim/config';
 import { Economy } from './sim/economy';
 import { v } from './sim/geom';
@@ -13,7 +14,18 @@ import { Hud, LAYERS, MONTHS } from './ui/hud';
 const STEP = 1 / 60;
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const cam = new Camera(VALLEY.halfW, VALLEY.halfH);
-const renderer = new Renderer(canvas, cam);
+const overlayCanvas = document.getElementById('overlay') as HTMLCanvasElement;
+/** The 3D view, or the original 2D map where WebGL is unavailable. */
+function makeRenderer(): Renderer | Renderer3D {
+  try {
+    return new Renderer3D(canvas, overlayCanvas, cam);
+  } catch {
+    cam.flat = true;
+    overlayCanvas.remove();
+    return new Renderer(canvas, cam);
+  }
+}
+const renderer = makeRenderer();
 const audio = new Audio();
 
 const SAVE_KEY = 'st-save';
@@ -158,12 +170,12 @@ function begin(w: World): void {
 // ---------- input: one finger edits or pans, two fingers pinch and pan ----------
 
 const pointers = new Map<number, { x: number; y: number }>();
-let pinch: { dist: number; mid: { x: number; y: number } } | null = null;
+let pinch: { dist: number; angle: number; mid: { x: number; y: number } } | null = null;
 let pinched = false;
 
 const midDist = () => {
   const [a, b] = [...pointers.values()];
-  return { mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, dist: Math.hypot(a.x - b.x, a.y - b.y) };
+  return { mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, dist: Math.hypot(a.x - b.x, a.y - b.y), angle: Math.atan2(b.y - a.y, b.x - a.x) };
 };
 
 canvas.addEventListener('pointerdown', (e) => {
@@ -192,7 +204,12 @@ canvas.addEventListener('pointermove', (e) => {
   if (pinch && pointers.size >= 2) {
     const now = midDist();
     cam.zoomAt(now.mid.x, now.mid.y, now.dist / Math.max(1, pinch.dist));
-    cam.panBy(now.mid.x - pinch.mid.x, now.mid.y - pinch.mid.y);
+    cam.panBy(now.mid.x - pinch.mid.x, now.mid.y - pinch.mid.y, now.mid.x, now.mid.y);
+    // Twisting two fingers turns the view.
+    let da = now.angle - pinch.angle;
+    if (da > Math.PI) da -= Math.PI * 2;
+    if (da < -Math.PI) da += Math.PI * 2;
+    cam.rotateAt(now.mid.x, now.mid.y, -da);
     pinch = now;
   } else if (!pinched && editor.active) editor.move(e.clientX, e.clientY);
 });
@@ -232,6 +249,8 @@ window.addEventListener('keydown', (e) => {
   } else if (e.key === '1') speed = 1;
   else if (e.key === '2') speed = 2;
   else if (e.key === '3') speed = 4;
+  else if (e.key === 'q' || e.key === 'Q') cam.rotateAt(cam.cx, cam.cy, 0.2);
+  else if (e.key === 'e' || e.key === 'E') cam.rotateAt(cam.cx, cam.cy, -0.2);
   else if (e.key === 'Escape') {
     editor.cancel();
     editor.tool = 'select';

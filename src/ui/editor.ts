@@ -164,7 +164,7 @@ export class Editor {
     const d = this.drag;
     if (!d) return;
     if (d.kind === 'pan') {
-      this.cam.panBy(sx - d.last.x, sy - d.last.y);
+      this.cam.panBy(sx - d.last.x, sy - d.last.y, sx, sy);
       d.last = v(sx, sy);
       return;
     }
@@ -188,7 +188,7 @@ export class Editor {
         this.selectedLine = d.line.id;
       } else {
         this.drag = { kind: 'pan', last: v(sx, sy) };
-        this.cam.panBy(sx - d.start.x, sy - d.start.y);
+        this.cam.panBy(sx - d.start.x, sy - d.start.y, sx, sy);
         return;
       }
     }

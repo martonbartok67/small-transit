@@ -1,0 +1,546 @@
+import {
+  BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  ConeGeometry,
+  CylinderGeometry,
+  Float32BufferAttribute,
+  Group,
+  IcosahedronGeometry,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  MeshStandardMaterial,
+  Object3D,
+  PlaneGeometry,
+  Quaternion,
+  SphereGeometry,
+  Vector3,
+  type Material,
+  type Texture,
+} from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { footprint, scatterTrees, THEME } from '../render/renderer';
+import { CONFIG } from '../sim/config';
+import { dist, distToSegment, pointInPolygon, type Vec2 } from '../sim/geom';
+import type { House, IndustryKind } from '../sim/types';
+import type { World } from '../sim/world';
+import { MARGIN, WATER_Y, type HeightField } from './height';
+
+const mat = (color: string | number, extra: Partial<ConstructorParameters<typeof MeshStandardMaterial>[0]> = {}) =>
+  new MeshStandardMaterial({ color, roughness: 0.85, metalness: 0, ...extra });
+
+// ---------- terrain and water ----------
+
+/** One mesh for all the land, coloured by the ground texture, with tiled close-up detail. */
+export function terrainMesh(hf: HeightField, ground: Texture, detail: Texture): Mesh {
+  const nx = hf.nx;
+  const ny = hf.ny;
+  const pos = new Float32Array(nx * ny * 3);
+  const uv = new Float32Array(nx * ny * 2);
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i;
+      pos[k * 3] = hf.x0 + i * hf.cell;
+      pos[k * 3 + 1] = hf.raw(i, j);
+      pos[k * 3 + 2] = hf.y0 + j * hf.cell;
+      uv[k * 2] = i / (nx - 1);
+      uv[k * 2 + 1] = 1 - j / (ny - 1);
+    }
+  }
+  const idx = new Uint32Array((nx - 1) * (ny - 1) * 6);
+  let o = 0;
+  for (let j = 0; j < ny - 1; j++) {
+    for (let i = 0; i < nx - 1; i++) {
+      const a = j * nx + i;
+      const b = a + 1;
+      const c = a + nx;
+      const d = c + 1;
+      idx.set([a, c, b, b, c, d], o);
+      o += 6;
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(pos, 3));
+  g.setAttribute('uv', new BufferAttribute(uv, 2));
+  g.setIndex(new BufferAttribute(idx, 1));
+  g.computeVertexNormals();
+  ground.flipY = true;
+  const m = mat(0xffffff, { map: ground, roughness: 0.95 });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.detailMap = { value: detail };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorldXZ = position.xz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D detailMap;\nvarying vec2 vWorldXZ;')
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float dA = texture2D(detailMap, vWorldXZ / 38.0).r;
+        float dB = texture2D(detailMap, vWorldXZ / 310.0).r;
+        diffuseColor.rgb *= 0.72 + 0.32 * dA + 0.24 * dB;`,
+      );
+  };
+  const mesh = new Mesh(g, m);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/** A sheet of water at the water line; the land hides it everywhere but rivers and the lake. */
+export function waterMesh(hf: HeightField, normal: Texture): Mesh {
+  const W = 2 * (hf.map.halfW + MARGIN);
+  const H = 2 * (hf.map.halfH + MARGIN);
+  const g = new PlaneGeometry(W, H, 1, 1);
+  g.rotateX(-Math.PI / 2);
+  normal.repeat.set(W / 220, H / 220);
+  const m = new MeshStandardMaterial({
+    color: 0x3d7fae,
+    roughness: 0.18,
+    metalness: 0.25,
+    transparent: true,
+    opacity: 0.82,
+    normalMap: normal,
+  });
+  m.normalScale.set(0.35, 0.35);
+  const mesh = new Mesh(g, m);
+  mesh.position.y = WATER_Y;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+// ---------- ribbons: roads, streets, track ----------
+
+/** Collects flat strips along paths into one geometry; u runs across, v along (in texture repeats). */
+export class Ribbons {
+  private pos: number[] = [];
+  private uv: number[] = [];
+  private idx: number[] = [];
+
+  add(path: Vec2[], width: number, lift: number, height: (x: number, y: number) => number, vLen: number, step = 14): void {
+    const pts = resample(path, step);
+    if (pts.length < 2) return;
+    const base = this.pos.length / 3;
+    let along = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (i) along += dist(pts[i - 1], p);
+      const a = pts[Math.max(0, i - 1)];
+      const b = pts[Math.min(pts.length - 1, i + 1)];
+      let tx = b.x - a.x;
+      let ty = b.y - a.y;
+      const l = Math.hypot(tx, ty) || 1;
+      tx /= l;
+      ty /= l;
+      const nx = -ty * (width / 2);
+      const ny = tx * (width / 2);
+      const y = height(p.x, p.y) + lift;
+      this.pos.push(p.x + nx, y, p.y + ny, p.x - nx, y, p.y - ny);
+      const v = along / vLen;
+      this.uv.push(0, v, 1, v);
+      if (i) {
+        const k = base + (i - 1) * 2;
+        this.idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
+      }
+    }
+  }
+
+  /** A straight strip from a to b (town streets). */
+  seg(ax: number, ay: number, bx: number, by: number, width: number, lift: number, height: (x: number, y: number) => number, vLen: number): void {
+    this.add([{ x: ax, y: ay }, { x: bx, y: by }], width, lift, height, vLen, 20);
+  }
+
+  geometry(): BufferGeometry {
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('uv', new Float32BufferAttribute(this.uv, 2));
+    const n = new Float32Array(this.pos.length);
+    for (let i = 1; i < n.length; i += 3) n[i] = 1;
+    g.setAttribute('normal', new BufferAttribute(n, 3));
+    g.setIndex(this.idx);
+    return g;
+  }
+}
+
+/** Points along a path no more than `step` apart. */
+export function resample(path: Vec2[], step: number): Vec2[] {
+  const out: Vec2[] = [];
+  for (let i = 0; i < path.length; i++) {
+    if (i === 0) {
+      out.push(path[0]);
+      continue;
+    }
+    const a = path[i - 1];
+    const b = path[i];
+    const d = dist(a, b);
+    const n = Math.max(1, Math.ceil(d / step));
+    for (let k = 1; k <= n; k++) out.push({ x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n });
+  }
+  return out;
+}
+
+/** Street grid segments around every block with a building (as in the 2D map). */
+export function streetSegments(world: World): number[] {
+  const S = CONFIG.lot * CONFIG.streetEvery;
+  const blocks = new Set<string>();
+  for (const h of world.houses) blocks.add(`${Math.floor(h.pos.x / S)},${Math.floor(h.pos.y / S)}`);
+  const edges = new Set<string>();
+  for (const b of blocks) {
+    const [bx, by] = b.split(',').map(Number);
+    edges.add(`h${bx},${by}`).add(`h${bx},${by + 1}`).add(`v${bx},${by}`).add(`v${bx + 1},${by}`);
+  }
+  const segs: number[] = [];
+  for (const e of edges) {
+    const [x, y] = e.slice(1).split(',').map(Number);
+    if (e[0] === 'h') segs.push(x * S, y * S, (x + 1) * S, y * S);
+    else segs.push(x * S, y * S, x * S, (y + 1) * S);
+  }
+  return segs;
+}
+
+// ---------- trees ----------
+
+function colored(g: BufferGeometry, c: Color): BufferGeometry {
+  const g2 = g.index ? g.toNonIndexed() : g;
+  const n = g2.attributes.position.count;
+  const col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
+  g2.setAttribute('color', new BufferAttribute(col, 3));
+  if (g2.attributes.uv) g2.deleteAttribute('uv');
+  return g2;
+}
+
+function treeGeometries(): { leafy: BufferGeometry; pine: BufferGeometry } {
+  const trunk = new CylinderGeometry(0.12, 0.16, 1, 5).translate(0, 0.5, 0);
+  const bark = new Color('#6b4f36');
+  const leafy = mergeGeometries([
+    colored(trunk.clone(), bark),
+    colored(new IcosahedronGeometry(0.62, 0).scale(1, 0.95, 1).translate(0, 1.25, 0), new Color('#ffffff')),
+    colored(new IcosahedronGeometry(0.42, 0).translate(0.25, 1.62, 0.12), new Color('#f0f6e8')),
+  ])!;
+  const pine = mergeGeometries([
+    colored(trunk.clone().scale(1, 0.6, 1), bark),
+    colored(new ConeGeometry(0.55, 1.1, 7).translate(0, 0.95, 0), new Color('#ffffff')),
+    colored(new ConeGeometry(0.42, 0.9, 7).translate(0, 1.45, 0), new Color('#f4f8ee')),
+    colored(new ConeGeometry(0.28, 0.7, 7).translate(0, 1.9, 0), new Color('#ffffff')),
+  ])!;
+  leafy.computeVertexNormals();
+  pine.computeVertexNormals();
+  return { leafy, pine };
+}
+
+/** Forests filled with trees and copses dotted across open country, as two instanced meshes. */
+export function treeMeshes(world: World, hf: HeightField): Object3D {
+  let seed = 4242;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  const m = world.map;
+  const items: { x: number; y: number; s: number; pine: boolean }[] = [];
+  const nearRoad = (p: Vec2) => m.roads.some((rd) => rd.some((_, i) => i > 0 && distToSegment(p, rd[i - 1], rd[i]) < 30));
+  const nearIndustry = (p: Vec2) => world.industries.some((i) => dist(i.pos, p) < 170);
+  for (const f of m.forests) {
+    let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+    for (const q of f) {
+      a = Math.min(a, q.x);
+      b = Math.min(b, q.y);
+      c = Math.max(c, q.x);
+      d = Math.max(d, q.y);
+    }
+    for (let y = b; y < d; y += 24) {
+      for (let x = a; x < c; x += 24) {
+        const p = { x: x + (rnd() - 0.5) * 20, y: y + (rnd() - 0.5) * 20 };
+        if (!pointInPolygon(p, f) || nearIndustry(p) || nearRoad(p)) continue;
+        items.push({ ...p, s: 11 + rnd() * 7, pine: rnd() < 0.62 });
+      }
+    }
+  }
+  for (const t of scatterTrees(world)) items.push({ x: t.x, y: t.y, s: t.r * 1.1, pine: rnd() < 0.25 });
+  // Pines on the mountains around the map.
+  for (let i = 0; i < 1800; i++) {
+    const x = (rnd() * 2 - 1) * (m.halfW + MARGIN * 0.8);
+    const y = (rnd() * 2 - 1) * (m.halfH + MARGIN * 0.8);
+    const out = Math.max(Math.abs(x) - m.halfW, Math.abs(y) - m.halfH);
+    const h = hf.at(x, y);
+    if (out < 40 || h > 260) continue;
+    items.push({ x, y, s: 16 + rnd() * 10, pine: true });
+  }
+  const geo = treeGeometries();
+  const group = new Group();
+  const mat4 = new Matrix4();
+  const q = new Quaternion();
+  const up = new Vector3(0, 1, 0);
+  const greens = ['#4f7d3a', '#5f8c40', '#3f6c34', '#6d9446', '#557a36'].map((c) => new Color(c));
+  const pines = ['#2f5a36', '#36633a', '#2b4f31', '#3d6b3d'].map((c) => new Color(c));
+  for (const pine of [false, true]) {
+    const list = items.filter((t) => t.pine === pine);
+    const mesh = new InstancedMesh(pine ? geo.pine : geo.leafy, mat(0xffffff, { vertexColors: true, roughness: 0.9, flatShading: true }), list.length);
+    list.forEach((t, i) => {
+      q.setFromAxisAngle(up, rnd() * Math.PI * 2);
+      const s = t.s * (pine ? 1.15 : 1);
+      mat4.compose(new Vector3(t.x, hf.at(t.x, t.y) - 0.5, t.y), q, new Vector3(s, s * (0.9 + rnd() * 0.35), s));
+      mesh.setMatrixAt(i, mat4);
+      mesh.setColorAt(i, (pine ? pines : greens)[Math.floor(rnd() * 4.99) % (pine ? 4 : 5)]);
+    });
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  return group;
+}
+
+// ---------- buildings ----------
+
+/** A gable roof: ridge along x, unit size, base at y = 0. */
+function gableGeometry(): BufferGeometry {
+  const v = [
+    // two slopes
+    -0.5, 0, 0.5, 0.5, 0, 0.5, 0.5, 1, 0, -0.5, 0, 0.5, 0.5, 1, 0, -0.5, 1, 0,
+    0.5, 0, -0.5, -0.5, 0, -0.5, -0.5, 1, 0, 0.5, 0, -0.5, -0.5, 1, 0, 0.5, 1, 0,
+    // gable ends
+    0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 1, 0, -0.5, 0, -0.5, -0.5, 0, 0.5, -0.5, 1, 0,
+  ];
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(v, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+export interface BuildingSet {
+  group: Group;
+  /** Materials whose windows glow at night. */
+  glow: MeshStandardMaterial[];
+}
+
+const WALLS = ['#efe6d6', '#e6d7bf', '#f3eee4', '#dcc9ad', '#e9dccb'].map((c) => new Color(c));
+
+/** Houses with pitched roofs and downtown blocks with flat roofs, as instanced meshes. */
+export function buildingMeshes(houses: House[], hf: HeightField, facades: { map: Texture; glow: Texture }[]): BuildingSet {
+  const group = new Group();
+  const box = new BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+  const homes = houses.filter((h) => !h.shop);
+  const shops = houses.filter((h) => h.shop);
+  const wallMat = mat(0xffffff, { map: facades[0].map, emissiveMap: facades[0].glow, emissive: 0xffffff, emissiveIntensity: 0 });
+  const shopMat = mat(0xffffff, { map: facades[1].map, emissiveMap: facades[1].glow, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.7 });
+  const walls = new InstancedMesh(box, wallMat, Math.max(1, homes.length));
+  const roofs = new InstancedMesh(gableGeometry(), mat(0xffffff, { flatShading: true, roughness: 0.75 }), Math.max(1, homes.length));
+  const towers = new InstancedMesh(box, shopMat, Math.max(1, shops.length));
+  const caps = new InstancedMesh(box, mat(0xffffff, { roughness: 0.9 }), Math.max(1, shops.length * 2));
+  const m4 = new Matrix4();
+  const q = new Quaternion();
+  const up = new Vector3(0, 1, 0);
+  const c = new Color();
+  homes.forEach((h, i) => {
+    const f = footprint(h);
+    const x = f.x + f.w / 2;
+    const z = f.y + f.h / 2;
+    const y = hf.at(x, z) - 0.5;
+    const wallH = 7 + h.residents * 0.9;
+    const along = f.vertical ? f.h : f.w;
+    const across = f.vertical ? f.w : f.h;
+    q.setFromAxisAngle(up, f.vertical ? Math.PI / 2 : 0);
+    m4.compose(new Vector3(x, y, z), q, new Vector3(along, wallH, across));
+    walls.setMatrixAt(i, m4);
+    walls.setColorAt(i, WALLS[(Math.abs(Math.round(h.pos.x * 7 + h.pos.y * 13)) % WALLS.length)]);
+    m4.compose(new Vector3(x, y + wallH, z), q, new Vector3(along * 1.12, across * 0.42, across * 1.14));
+    roofs.setMatrixAt(i, m4);
+    roofs.setColorAt(i, c.set(THEME.roofs[h.roof]));
+  });
+  shops.forEach((h, i) => {
+    const f = footprint(h);
+    const x = f.x + f.w / 2;
+    const z = f.y + f.h / 2;
+    const y = hf.at(x, z) - 0.5;
+    const tall = 14 + h.residents * 3.2 + (Math.abs(Math.round(h.pos.x + h.pos.y)) % 3) * 6;
+    q.identity();
+    m4.compose(new Vector3(x, y, z), q, new Vector3(f.w, tall, f.h));
+    towers.setMatrixAt(i, m4);
+    towers.setColorAt(i, c.set(THEME.shops[h.roof]).lerp(new Color('#ffffff'), 0.55));
+    m4.compose(new Vector3(x, y + tall, z), q, new Vector3(f.w + 0.8, 1.4, f.h + 0.8));
+    caps.setMatrixAt(i * 2, m4);
+    caps.setColorAt(i * 2, c.set(THEME.shops[h.roof]).multiplyScalar(0.8));
+    m4.compose(new Vector3(x + f.w * 0.15, y + tall + 1.4, z - f.h * 0.1), q, new Vector3(f.w * 0.3, 3, f.h * 0.3));
+    caps.setMatrixAt(i * 2 + 1, m4);
+    caps.setColorAt(i * 2 + 1, c.set('#6f767d'));
+  });
+  walls.count = homes.length;
+  roofs.count = homes.length;
+  towers.count = shops.length;
+  caps.count = shops.length * 2;
+  for (const mesh of [walls, roofs, towers, caps]) {
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  return { group, glow: [wallMat, shopMat] };
+}
+
+// ---------- industries ----------
+
+export interface IndustryModel {
+  group: Group;
+  /** Chimney tops in world space that give off smoke. */
+  smoke: Vector3[];
+  /** Pumpjack beams that nod. */
+  nodders: Object3D[];
+  /** Lamps that light up at night. */
+  lamps: MeshStandardMaterial[];
+}
+
+/** A small industrial site built from boxes and cylinders, laid out like the 2D drawing. */
+export function industryModel(kind: IndustryKind, at: Vec2, hf: HeightField): IndustryModel {
+  const g = new Group();
+  const smoke: Vector3[] = [];
+  const nodders: Object3D[] = [];
+  const lamp = mat('#ffd27a', { emissive: '#ffb347', emissiveIntensity: 0 });
+  const y0 = hf.at(at.x, at.y);
+  g.position.set(at.x, y0, at.y);
+  const add = (o: Mesh) => {
+    o.castShadow = true;
+    o.receiveShadow = true;
+    g.add(o);
+    return o;
+  };
+  /** Box with its top-left corner at (bx, by) in the 2D layout, `tall` high, with an optional roof colour. */
+  const box = (bx: number, by: number, w: number, d: number, tall: number, color: string, roof?: string) => {
+    add(new Mesh(new BoxGeometry(w, tall, d), mat(color))).position.set(bx + w / 2, tall / 2, by + d / 2);
+    if (roof) {
+      const r = add(new Mesh(gableGeometry(), mat(roof, { flatShading: true })));
+      r.position.set(bx + w / 2, tall, by + d / 2);
+      r.scale.set(w * 1.05, Math.min(w, d) * 0.35, d * 1.08);
+    }
+  };
+  const silo = (cx: number, cy: number, r: number, tall: number, color: string) => {
+    add(new Mesh(new CylinderGeometry(r, r, tall, 18), mat(color, { roughness: 0.5, metalness: 0.3 }))).position.set(cx, tall / 2, cy);
+    add(new Mesh(new SphereGeometry(r, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), mat(color, { roughness: 0.5, metalness: 0.3 }))).position.set(cx, tall, cy);
+  };
+  const tank = (cx: number, cy: number, r: number, tall: number, color: string) => {
+    add(new Mesh(new CylinderGeometry(r, r, tall, 24), mat(color, { roughness: 0.45, metalness: 0.35 }))).position.set(cx, tall / 2, cy);
+  };
+  const chimney = (cx: number, cy: number, r: number, tall: number, color = '#7b4a3a') => {
+    add(new Mesh(new CylinderGeometry(r * 0.8, r, tall, 12), mat(color))).position.set(cx, tall / 2, cy);
+    add(new Mesh(new CylinderGeometry(r * 0.85, r * 0.85, 2, 12), mat('#3a3a3a'))).position.set(cx, tall, cy);
+    smoke.push(new Vector3(at.x + cx, y0 + tall + 2, at.y + cy));
+  };
+  const logs = (lx: number, ly: number) => {
+    for (let i = 0; i < 4; i++) {
+      for (let k = 0; k < 3; k++) {
+        const l = add(new Mesh(new CylinderGeometry(2.4, 2.4, 34, 8), mat(THEME.cargo.logs)));
+        l.rotation.z = Math.PI / 2;
+        l.position.set(lx + 17, 2.4 + k * 4.2, ly + i * 5.5 + (k % 2) * 2.5);
+      }
+    }
+  };
+  const lampPost = (lx: number, ly: number) => {
+    add(new Mesh(new CylinderGeometry(0.5, 0.5, 14, 6), mat('#3b3f44'))).position.set(lx, 7, ly);
+    add(new Mesh(new SphereGeometry(1.6, 8, 6), lamp)).position.set(lx, 14.5, ly);
+  };
+  switch (kind) {
+    case 'farm':
+      box(-60, -40, 70, 50, 18, '#a8432f', '#5a2a22');
+      box(25, -30, 40, 30, 10, '#9b8f7d', '#5f564b');
+      silo(-80, 30, 16, 44, '#d8d2c4');
+      silo(-45, 35, 12, 36, '#c9c2b2');
+      lampPost(10, 30);
+      break;
+    case 'forest':
+      box(-30, -20, 50, 34, 12, '#7a5b3a', '#4a3524');
+      logs(30, -26);
+      logs(-70, 20);
+      lampPost(-40, -40);
+      break;
+    case 'foodplant':
+      box(-100, -60, 120, 80, 24, '#d3cdbf');
+      box(-100, -60, 120, 80, 26.5, '#8d939b');
+      box(30, -55, 70, 50, 30, '#c3bcac');
+      silo(-70, 50, 18, 46, '#e3ded2');
+      silo(-30, 50, 18, 46, '#e3ded2');
+      chimney(67, 40, 7, 70);
+      lampPost(0, 60);
+      lampPost(100, -10);
+      break;
+    case 'oilwell': {
+      for (const [jx, jy] of [[-70, -30], [10, -45], [-30, 30]]) {
+        box(jx - 14, jy - 4, 28, 10, 3, '#4a4a4a');
+        add(new Mesh(new BoxGeometry(3, 14, 3), mat('#3a3a3a'))).position.set(jx, 9, jy + 1);
+        const pivot = new Group();
+        pivot.position.set(jx, 16, jy + 1);
+        const beam = new Mesh(new BoxGeometry(36, 2.5, 3), mat('#2b2b2b', { metalness: 0.4 }));
+        beam.castShadow = true;
+        const head = new Mesh(new BoxGeometry(5, 8, 3.5), mat('#c0392b'));
+        head.position.set(17, -2, 0);
+        head.castShadow = true;
+        pivot.add(beam, head);
+        g.add(pivot);
+        nodders.push(pivot);
+      }
+      tank(65, 20, 22, 26, '#d8d2c4');
+      tank(65, -30, 16, 20, '#c9c2b2');
+      lampPost(20, 60);
+      break;
+    }
+    case 'refinery':
+      for (const [tx, ty] of [[-100, -55], [-50, -55], [-100, 0], [-50, 0]]) tank(tx, ty, 22, 30, '#e2ddd0');
+      add(new Mesh(new CylinderGeometry(9, 9, 90, 16), mat('#6d7680', { metalness: 0.5, roughness: 0.4 }))).position.set(19, 45, -25);
+      add(new Mesh(new CylinderGeometry(7, 7, 80, 16), mat('#7d8690', { metalness: 0.5, roughness: 0.4 }))).position.set(47, 40, -20);
+      box(70, -40, 50, 60, 22, '#c9c3b5');
+      box(-120, 45, 110, 30, 14, '#b9b2a2');
+      chimney(100, -70, 5, 95, '#9aa1a8');
+      add(new Mesh(new SphereGeometry(6, 10, 8), lamp)).position.set(100, 99, -70);
+      lampPost(-10, 70);
+      lampPost(120, 40);
+      break;
+    case 'sawmill':
+      box(-110, -45, 150, 50, 16, '#9b7650', '#5d4029');
+      logs(55, -45);
+      logs(55, 10);
+      box(-100, 25, 60, 30, 9, '#c8a46e');
+      chimney(-90, -60, 5, 42);
+      lampPost(30, 50);
+      break;
+  }
+  return { group: g, smoke, nodders, lamps: [lamp] };
+}
+
+// ---------- stops ----------
+
+/** Platform, canopy and station building, or a bus shelter with its sign. */
+export function stopModel(mode: 'rail' | 'road', angle: number, materials: { glass: Material }): Group {
+  const g = new Group();
+  const add = (o: Mesh) => {
+    o.castShadow = true;
+    o.receiveShadow = true;
+    g.add(o);
+    return o;
+  };
+  if (mode === 'rail') {
+    const L = 110;
+    const W = 26;
+    // Platforms on both sides of the track.
+    for (const side of [-1, 1]) {
+      add(new Mesh(new BoxGeometry(L, 3, 9), mat(THEME.platform))).position.set(0, 1.5, side * (W / 2 - 1));
+      add(new Mesh(new BoxGeometry(L, 0.3, 1.2), mat('#e9c34a'))).position.set(0, 3.1, side * (W / 2 - 6));
+      for (let k = -2; k <= 2; k++) add(new Mesh(new CylinderGeometry(0.5, 0.5, 9, 6), mat('#4b5560'))).position.set(k * 18, 7.5, side * (W / 2));
+      const roof = add(new Mesh(new BoxGeometry(L * 0.85, 1, 11), mat(THEME.stationRoof, { metalness: 0.3, roughness: 0.6 })));
+      roof.position.set(0, 12.5, side * (W / 2 - 1));
+      roof.rotation.x = side * 0.12;
+    }
+    // Station building behind one platform.
+    add(new Mesh(new BoxGeometry(44, 14, 16), mat('#c9a77f'))).position.set(0, 7, -W / 2 - 13);
+    const r = add(new Mesh(gableGeometry(), mat('#7a3e2e', { flatShading: true })));
+    r.position.set(0, 14, -W / 2 - 13);
+    r.scale.set(48, 8, 19);
+    add(new Mesh(new BoxGeometry(6, 9, 1), materials.glass)).position.set(0, 4.5, -W / 2 - 4.6);
+    add(new Mesh(new BoxGeometry(5, 6, 5), mat('#e9ecef'))).position.set(16, 20, -W / 2 - 13);
+  } else {
+    add(new Mesh(new BoxGeometry(14, 0.8, 8), mat('#bdb6a8'))).position.set(0, 0.4, 14);
+    add(new Mesh(new BoxGeometry(12, 7, 0.6), materials.glass)).position.set(0, 4.3, 17.5);
+    add(new Mesh(new BoxGeometry(13, 0.8, 6), mat('#2d6cae'))).position.set(0, 8.2, 15.5);
+    add(new Mesh(new CylinderGeometry(0.4, 0.4, 13, 6), mat('#555'))).position.set(8, 6.5, 12);
+    add(new Mesh(new BoxGeometry(0.6, 4, 4), mat(THEME.busStop, { emissive: '#1f4f88', emissiveIntensity: 0.3 }))).position.set(8, 12, 12);
+  }
+  g.rotation.y = -angle;
+  return g;
+}

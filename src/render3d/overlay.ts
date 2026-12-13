@@ -1,0 +1,386 @@
+import { THEME, type Layer } from '../render/renderer';
+import { CARGO_LABEL, CONFIG } from '../sim/config';
+import type { Vec2 } from '../sim/geom';
+import { townRadius } from '../sim/towns';
+import { money, type World } from '../sim/world';
+import type { Camera } from '../ui/camera';
+import { lineHandles, type Editor } from '../ui/editor';
+import type { HeightField } from './height';
+
+/**
+ * Everything drawn flat over the 3D scene, in screen space so it stays crisp and readable
+ * at any zoom: line colours, the line being drawn, catchment rings, layers and labels.
+ */
+export class Overlay {
+  constructor(
+    private ctx: CanvasRenderingContext2D,
+    private hf: () => HeightField,
+  ) {}
+
+  private cam!: Camera;
+  private w = 0;
+  private h = 0;
+
+  /** Screen point of a world point riding on track or road (bridges included). */
+  private sp(p: Vec2, lift = 1.5): Vec2 {
+    return this.cam.toScreen(p, this.hf().deck(p.x, p.y) + lift);
+  }
+
+  private onScreen(s: Vec2, pad: number): boolean {
+    return s.x > -pad && s.y > -pad && s.x < this.w + pad && s.y < this.h + pad;
+  }
+
+  /** Trace a world polyline, cutting it where it passes behind the camera. */
+  private path(points: Vec2[], lift = 1.5, height: (p: Vec2) => number = (p) => this.hf().deck(p.x, p.y) + lift): void {
+    const ctx = this.ctx;
+    let prev: Vec2 | null = null;
+    let pd = 0;
+    let ph = 0;
+    for (const p of points) {
+      const h = height(p);
+      const d = this.cam.depth(p, h);
+      if (prev) {
+        if (pd > 0 && d > 0) {
+          const s = this.cam.toScreen(p, h);
+          ctx.lineTo(s.x, s.y);
+        } else if (pd > 0 !== d > 0) {
+          const t = pd / (pd - d);
+          const q = { x: prev.x + (p.x - prev.x) * t, y: prev.y + (p.y - prev.y) * t };
+          const c = this.cam.toScreen(q, ph + (h - ph) * t);
+          if (pd > 0) ctx.lineTo(c.x, c.y);
+          else {
+            const s = this.cam.toScreen(p, h);
+            ctx.moveTo(c.x, c.y);
+            ctx.lineTo(s.x, s.y);
+          }
+        }
+      } else if (d > 0) {
+        const s = this.cam.toScreen(p, h);
+        ctx.moveTo(s.x, s.y);
+      }
+      prev = p;
+      pd = d;
+      ph = h;
+    }
+  }
+
+  /** A world point is drawable when it is in front of the camera and near the screen. */
+  private shows(p: Vec2, h: number, pad: number): Vec2 | null {
+    if (this.cam.depth(p, h) <= 0) return null;
+    const s = this.cam.toScreen(p, h);
+    return this.onScreen(s, pad) ? s : null;
+  }
+
+  /** A ground circle as a screen polygon (an ellipse under perspective). */
+  private ring(c: Vec2, r: number): void {
+    const pts: Vec2[] = [];
+    for (let i = 0; i <= 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      pts.push({ x: c.x + Math.cos(a) * r, y: c.y + Math.sin(a) * r });
+    }
+    this.ctx.beginPath();
+    this.path(pts, 1, (p) => Math.max(this.hf().at(p.x, p.y), 0) + 1);
+  }
+
+  draw(world: World, editor: Editor, cam: Camera, layer: Layer, now: number, labels = true): void {
+    this.cam = cam;
+    this.w = cam.canvas.w;
+    this.h = cam.canvas.h;
+    if (layer === 'coverage') this.coverage(world);
+    if (layer === 'cargo') this.cargo(world, now);
+    if (editor.tool === 'rail' || editor.tool === 'road' || layer === 'cargo') this.reach(world, editor.tool === 'road' ? 'road' : 'rail');
+    const pv = editor.preview();
+    this.lines(world, editor, layer, pv?.lineId ?? null);
+    if (pv) this.preview(world, editor);
+    this.stopMarkers(world, now);
+    if (labels) this.labels(world);
+  }
+
+  private coverage(world: World): void {
+    const ctx = this.ctx;
+    ctx.fillStyle = 'rgba(14,19,23,0.5)';
+    ctx.fillRect(0, 0, this.w, this.h);
+    for (const served of [false, true]) {
+      ctx.fillStyle = served ? '#6fdc8c' : '#ff7a63';
+      ctx.beginPath();
+      for (const h of world.houses) {
+        if (h.stop >= 0 !== served) continue;
+        const s = this.shows(h.pos, this.hf().at(h.pos.x, h.pos.y), 10);
+        if (!s) continue;
+        const r = Math.max(1.5, Math.min(6, 7 * this.cam.scaleAt(h.pos)));
+        ctx.rect(s.x - r, s.y - r, r * 2, r * 2);
+      }
+      ctx.fill();
+    }
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    for (const st of world.stops) {
+      this.ring(st.pos, CONFIG.stop[st.mode].catchment);
+      ctx.stroke();
+    }
+  }
+
+  private cargo(world: World, now: number): void {
+    const ctx = this.ctx;
+    ctx.lineCap = 'round';
+    for (const ind of world.industries) {
+      const route = world.cargoRoute(ind);
+      const color = THEME.cargo[ind.produces];
+      if (!route) {
+        const out = ind.accepts ? ind.receivedLast : ind.rate;
+        if (out <= 0) continue;
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.5 + 0.5 * Math.sin(now / 250);
+        ctx.lineWidth = 4;
+        this.ring(ind.pos, 190);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        continue;
+      }
+      const pa = world.stopById(route.stop)!.pos;
+      const pb = world.stopById(route.dest)!.pos;
+      if (this.cam.depth(pa) <= 0 || this.cam.depth(pb) <= 0 || this.cam.depth(ind.pos) <= 0) continue;
+      const a = this.sp(pa, 4);
+      const b = this.sp(pb, 4);
+      const i0 = this.sp(ind.pos, 4);
+      const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const ux = (b.x - a.x) / len;
+      const uy = (b.y - a.y) / len;
+      const tip = { x: b.x - ux * 14, y: b.y - uy * 14 };
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(2.5, Math.min(10, ind.shippedLast / 25));
+      ctx.setLineDash([2, 6]);
+      ctx.beginPath();
+      ctx.moveTo(i0.x, i0.y);
+      ctx.lineTo(a.x, a.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(tip.x, tip.y);
+      ctx.stroke();
+      const head = 16;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(tip.x + ux * head * 0.6, tip.y + uy * head * 0.6);
+      ctx.lineTo(tip.x - ux * head - uy * head * 0.6, tip.y - uy * head + ux * head * 0.6);
+      ctx.lineTo(tip.x - ux * head + uy * head * 0.6, tip.y - uy * head - ux * head * 0.6);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  private reach(world: World, mode: 'rail' | 'road'): void {
+    const ctx = this.ctx;
+    ctx.lineWidth = 1.5;
+    ctx.fillStyle = 'rgba(255,255,255,0.10)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    for (const s of world.stops) {
+      if (s.mode !== mode) continue;
+      this.ring(s.pos, CONFIG.stop[mode].catchment);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.setLineDash([6, 6]);
+    ctx.lineWidth = 2.5;
+    for (const ind of world.industries) {
+      ctx.strokeStyle = THEME.cargo[ind.produces];
+      this.ring(ind.pos, CONFIG.industryReach[mode]);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+
+  private lines(world: World, editor: Editor, layer: Layer, skip: number | null): void {
+    const ctx = this.ctx;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const line of world.lines) {
+      if (line.id === skip) continue;
+      const selected = line.id === editor.selectedLine;
+      if (layer !== 'lines' && !selected) continue;
+      const lw = selected ? 6 : 3.5;
+      const alpha = selected || editor.selectedLine < 0 ? 0.92 : 0.4;
+      ctx.beginPath();
+      for (const seg of line.segs) this.path(seg.path);
+      ctx.globalAlpha = alpha * 0.55;
+      ctx.strokeStyle = 'rgba(10,14,18,0.9)';
+      ctx.lineWidth = lw + 3;
+      ctx.stroke();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = THEME.lines[line.color];
+      ctx.lineWidth = lw;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      if (editor.tool !== 'select') continue;
+      for (const h of lineHandles(line, editor.handleLength())) {
+        if (this.cam.depth(h.base) <= 0 || this.cam.depth(h.tip) <= 0) continue;
+        const b = this.sp(h.base);
+        const t = this.sp(h.tip);
+        const l = Math.hypot(t.x - b.x, t.y - b.y) || 1;
+        const nx = -(t.y - b.y) / l;
+        const ny = (t.x - b.x) / l;
+        ctx.strokeStyle = THEME.lines[line.color];
+        ctx.lineWidth = Math.max(lw, 4);
+        ctx.beginPath();
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(t.x, t.y);
+        ctx.moveTo(t.x + nx * 10, t.y + ny * 10);
+        ctx.lineTo(t.x - nx * 10, t.y - ny * 10);
+        ctx.stroke();
+      }
+    }
+  }
+
+  private preview(world: World, editor: Editor): void {
+    const pv = editor.preview()!;
+    const ctx = this.ctx;
+    const existing = pv.lineId !== null ? world.lineById(pv.lineId) : undefined;
+    const color = existing ? THEME.lines[existing.color] : THEME.label;
+    const paths = pv.stops.length >= 2 ? world.previewLine(pv.mode, pv.stops, pv.loop).paths : [];
+    const pairs: [number, number][] = [];
+    for (let i = 0; i + 1 < pv.stops.length; i++) pairs.push([pv.stops[i], pv.stops[i + 1]]);
+    if (pv.loop) pairs.push([pv.stops[pv.stops.length - 1], pv.stops[0]]);
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = pv.ok ? color : THEME.bad;
+    ctx.globalAlpha = pv.ok ? 0.95 : 0.75;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    paths.forEach((path, i) => {
+      const [a, b] = pairs[i];
+      if (pv.to !== null && a === pv.from && b === pv.to) return;
+      ctx.beginPath();
+      this.path(path, 3);
+      ctx.stroke();
+    });
+    const from = pv.from !== null ? world.stopById(pv.from) : undefined;
+    const cur = this.sp(editor.cursor, 3);
+    if (from) {
+      ctx.setLineDash([2, 12]);
+      ctx.beginPath();
+      const to = pv.to !== null ? world.stopById(pv.to) : undefined;
+      this.path(to ? [from.pos, editor.cursor, to.pos] : [from.pos, editor.cursor], 3);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.globalAlpha = 1;
+    if (pv.stops.length >= 2) {
+      const label = pv.reason ?? (pv.cost > 0 ? money(pv.cost) : 'Free');
+      this.tag(label, cur.x + 24, cur.y - 28, pv.ok ? 'rgba(20,25,28,0.92)' : THEME.bad);
+    }
+  }
+
+  private tag(text: string, x: number, y: number, bg: string): void {
+    const ctx = this.ctx;
+    ctx.font = '600 12px system-ui, sans-serif';
+    const w = ctx.measureText(text).width + 16;
+    const h = 24;
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.roundRect(x, y - h / 2, w, h, h / 2);
+    ctx.fill();
+    ctx.fillStyle = THEME.label;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + 8, y + 0.5);
+  }
+
+  /** A pulsing red dot over every stop that is turning people away. */
+  private stopMarkers(world: World, now: number): void {
+    const ctx = this.ctx;
+    for (const s of world.stops) {
+      if (world.waitingTotal(s) < CONFIG.stop[s.mode].capacity * 0.9) continue;
+      const p = this.shows(s.pos, this.hf().at(s.pos.x, s.pos.y) + 24, 20);
+      if (!p) continue;
+      const r = 6 * (0.85 + 0.15 * Math.sin(now / 200));
+      ctx.fillStyle = THEME.bad;
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  /** A rounded glass pill with a title and an optional second line. */
+  private pill(x: number, y: number, title: string, sub: string | null, accent: string | null, big: boolean): void {
+    const ctx = this.ctx;
+    const tf = big ? '800 14px system-ui, sans-serif' : '700 11.5px system-ui, sans-serif';
+    const sf = big ? '600 11px system-ui, sans-serif' : '600 10.5px system-ui, sans-serif';
+    ctx.font = tf;
+    const tw = ctx.measureText(title).width;
+    ctx.font = sf;
+    const sw = sub ? ctx.measureText(sub).width : 0;
+    const dot = accent ? 12 : 0;
+    const w = Math.max(tw, sw) + 18 + dot;
+    const h = sub ? (big ? 38 : 33) : big ? 24 : 21;
+    const left = x - w / 2;
+    const top = y - h;
+    ctx.fillStyle = 'rgba(18,23,27,0.78)';
+    ctx.beginPath();
+    ctx.roundRect(left, top, w, h, 9);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // A pointer down to the place.
+    ctx.fillStyle = 'rgba(18,23,27,0.78)';
+    ctx.beginPath();
+    ctx.moveTo(x - 5, y);
+    ctx.lineTo(x + 5, y);
+    ctx.lineTo(x, y + 6);
+    ctx.closePath();
+    ctx.fill();
+    if (accent) {
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(left + 13, top + (sub ? 12 : h / 2), 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff';
+    ctx.font = tf;
+    ctx.fillText(title, left + 9 + dot, top + (sub ? (big ? 13 : 11.5) : h / 2 + 0.5));
+    if (sub) {
+      ctx.font = sf;
+      ctx.fillStyle = accent ?? '#c8d2c0';
+      ctx.fillText(sub, left + 9 + dot, top + (big ? 27 : 24));
+    }
+  }
+
+  private labels(world: World): void {
+    const ctx = this.ctx;
+    const z = this.cam.zoom;
+    for (const t of world.towns) {
+      const p = this.shows(t.center, this.hf().at(t.center.x, t.center.y) + 40 + townRadius(t.pop) * 0.1, 80);
+      if (!p) continue;
+      this.pill(p.x, p.y - 4, t.name, t.pop.toLocaleString('en-US'), null, true);
+    }
+    if (z >= 0.12) {
+      for (const ind of world.industries) {
+        const p = this.shows(ind.pos, this.hf().at(ind.pos.x, ind.pos.y) + 70, 80);
+        if (!p) continue;
+        const out = ind.accepts ? ind.receivedLast : ind.rate;
+        this.pill(p.x, p.y, ind.name, `${CARGO_LABEL[ind.produces]} ${Math.round(out)}/mo`, THEME.cargo[ind.produces], false);
+      }
+    }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const s of world.stops) {
+      if (z < (s.mode === 'rail' ? 0.25 : 0.6)) continue;
+      const p = this.shows(s.pos, this.hf().at(s.pos.x, s.pos.y), 60);
+      if (!p) continue;
+      const n = Math.round(world.waitingTotal(s));
+      const text = n ? `${s.name} · ${n}` : s.name;
+      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.lineWidth = 3.5;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(20,24,27,0.85)';
+      ctx.strokeText(text, p.x, p.y + 22);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(text, p.x, p.y + 22);
+    }
+  }
+}
