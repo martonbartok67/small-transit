@@ -1,5 +1,6 @@
 import { offsetPolyline, v, type Polygon, type Vec2 } from '../geom';
 import type { MapDef } from '../types';
+import { alignRoads } from './align';
 
 function river(center: Vec2[], width: number): Polygon {
   return [...offsetPolyline(center, -width / 2), ...offsetPolyline(center, width / 2).reverse()];
@@ -12,7 +13,8 @@ const P = (pts: [number, number][]): Vec2[] => pts.map(([x, y]) => v(x, y));
  * Country roads already join the towns; farms, forests and an oil well feed a food plant, a sawmill and a refinery.
  * World units, y down.
  */
-export const VALLEY: MapDef = {
+/** As drawn, before country roads are laid along the town streets. */
+export const VALLEY_RAW: MapDef = {
   name: 'Valley',
   halfW: 3000,
   halfH: 2000,
@@ -66,3 +68,5 @@ export const VALLEY: MapDef = {
     { kind: 'refinery', name: 'Southport Refinery', pos: v(1250, 1800) },
   ],
 };
+
+export const VALLEY: MapDef = alignRoads(VALLEY_RAW);

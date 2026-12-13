@@ -98,7 +98,13 @@ export class World {
     let terrain = terrains.get(map);
     if (!terrain) terrains.set(map, (terrain = new Terrain(map)));
     this.terrain = terrain;
-    for (const road of map.roads) blockAlong(this.lots, road, ROAD_CLEARANCE);
+    // Stretches of country road laid on a town street keep its houses; elsewhere they keep clear.
+    const street = CONFIG.lot * CONFIG.streetEvery;
+    const onStreet = (a: Vec2, b: Vec2) =>
+      (a.x === b.x && a.x % street === 0) || (a.y === b.y && a.y % street === 0);
+    for (const road of map.roads) {
+      for (let i = 1; i < road.length; i++) if (!onStreet(road[i - 1], road[i])) blockAlong(this.lots, [road[i - 1], road[i]], ROAD_CLEARANCE);
+    }
     // Industry yards stay clear of houses, however big the towns grow.
     for (const ind of map.industries) blockAlong(this.lots, [ind.pos, ind.pos], 170);
     const t = buildTowns(map, this.rng, this.lots);

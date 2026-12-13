@@ -457,7 +457,7 @@ describe('greater valley', () => {
 });
 
 describe('difficulty', () => {
-  it('a sensible player survives the tycoon start of $750k', async () => {
+  it('a sensible player survives the tycoon start of $800k', async () => {
     const { GREATER } = await import('../src/sim/maps/greater');
     const { DIFFICULTY } = await import('../src/ui/settings');
     const w = new World(GREATER, 1);

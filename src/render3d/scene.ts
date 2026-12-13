@@ -299,7 +299,7 @@ export class Renderer3D {
     this.glass.userData.shared = true;
     this.ghostMat.userData.shared = true;
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.mapSize.set(4096, 4096);
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 1.2;
     this.scene.add(this.sun, this.sun.target, this.hemi, this.land, this.ways, this.stops, this.lineGroup);
@@ -344,7 +344,7 @@ export class Renderer3D {
     if (this.frameTimes.length < 120) return;
     const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
     this.frameTimes.length = 0;
-    if (avg > 0.034 && this.quality !== 'low') this.applyQuality(this.quality === 'high' ? 'medium' : 'low');
+    if (avg > 0.05 && this.quality !== 'low') this.applyQuality(this.quality === 'high' ? 'medium' : 'low');
   }
 
   private applyQuality(q: 'high' | 'medium' | 'low'): void {
@@ -352,7 +352,7 @@ export class Renderer3D {
     this.quality = q;
     this.gl.shadowMap.enabled = q !== 'low';
     this.sun.castShadow = q !== 'low';
-    this.sun.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
+    this.sun.shadow.mapSize.set(q === 'high' ? 4096 : 2048, q === 'high' ? 4096 : 2048);
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
     // Shadow support is baked into each shader: recompile them.

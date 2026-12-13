@@ -1,6 +1,7 @@
 import { offsetPolyline, v, type Polygon, type Vec2 } from '../geom';
 import type { MapDef } from '../types';
-import { VALLEY } from './valley';
+import { alignRoads } from './align';
+import { VALLEY_RAW as VALLEY } from './valley';
 
 function river(center: Vec2[], width: number): Polygon {
   return [...offsetPolyline(center, -width / 2), ...offsetPolyline(center, width / 2).reverse()];
@@ -13,7 +14,7 @@ const P = (pts: [number, number][]): Vec2[] => pts.map(([x, y]) => v(x, y));
  * side. The river runs the full length, a lake sits in the north east, and four more towns,
  * new farms, woods and an oil field wait in the wider country, joined by new country roads.
  */
-export const GREATER: MapDef = {
+const GREATER_RAW: MapDef = {
   name: 'Greater Valley',
   halfW: 4400,
   halfH: 3000,
@@ -67,3 +68,5 @@ export const GREATER: MapDef = {
     { kind: 'farm', name: 'Harrow Farm', pos: v(-3000, 2500) },
   ],
 };
+
+export const GREATER: MapDef = alignRoads(GREATER_RAW);

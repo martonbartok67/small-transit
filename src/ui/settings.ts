@@ -39,6 +39,6 @@ export function buzz(pattern: number | number[]): void {
 export const DIFFICULTY = {
   relaxed: { label: 'Relaxed', cash: 3_000_000, hint: 'Twice the usual capital. Room to experiment.' },
   standard: { label: 'Standard', cash: 1_500_000, hint: 'The intended challenge. Plan your first line well.' },
-  tycoon: { label: 'Tycoon', cash: 750_000, hint: 'Half the capital. Every station has to pay for itself.' },
+  tycoon: { label: 'Tycoon', cash: 800_000, hint: 'Half the capital. Every station has to pay for itself.' },
 } as const;
 export type Difficulty = keyof typeof DIFFICULTY;

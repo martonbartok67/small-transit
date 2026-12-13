@@ -114,13 +114,13 @@ export class Terrain {
     if (dist(a, b) < this.cell * 1.5) return [a, b];
     const n = this.cols * this.rows;
     const unit = new Float32Array(n);
-    // Inside towns, roads run along the street grid: no diagonal moves there (except along a country road).
+    // Inside towns, roads and track run with the street grid: no diagonal moves there (except along a country road).
     const grid = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       const r = Math.floor(i / this.cols);
       const p = this.center(i - r * this.cols, r);
       unit[i] = this.unitCost(mode, p, inTown) + LENGTH_BIAS[mode];
-      grid[i] = mode === 'road' && !this.road[i] && inTown(p) ? 1 : 0;
+      grid[i] = !(mode === 'road' && this.road[i]) && inTown(p) ? 1 : 0;
     }
     const start = this.cellOf(a);
     const goal = this.cellOf(b);
@@ -172,14 +172,30 @@ export class Terrain {
       if (this.road[i]) return this.snapToRoad(p);
       return inTown(p) ? this.snapToStreet(p) : p;
     });
-    return smooth(this.straighten(mode, [a, ...mid, b], inTown), mode === 'rail' ? 140 : 14);
+    const pts = [a, ...mid, b];
+    if (mode === 'rail') {
+      // In town the track runs with the grid: slide the straight run next to each station onto
+      // the station's own line, so the track meets it head on instead of with a jog.
+      alignRun(pts, inTown);
+      pts.reverse();
+      alignRun(pts, inTown);
+      pts.reverse();
+    }
+    return smooth(this.straighten(mode, pts, inTown), mode === 'rail' ? 140 : 14);
   }
 
   /** Drop grid points wherever a straight cut costs no more than the stair-stepped route. */
   private straighten(mode: Mode, pts: Vec2[], inTown: (p: Vec2) => boolean): Vec2[] {
     const bias = LENGTH_BIAS[mode];
-    const legCost = (a: Vec2, b: Vec2) => {
+    const legCost = (a: Vec2, b: Vec2, cut = false) => {
       const len = dist(a, b);
+      // A straight cut may not run diagonally through a town.
+      if (cut && Math.abs(a.x - b.x) > 1 && Math.abs(a.y - b.y) > 1) {
+        for (let k = 0; k <= 8; k++) {
+          const q = v(a.x + ((b.x - a.x) * k) / 8, a.y + ((b.y - a.y) * k) / 8);
+          if (inTown(q) && !(mode === 'road' && this.isRoad(q))) return Infinity;
+        }
+      }
       const n = Math.max(1, Math.ceil(len / (this.cell / 2)));
       let c = 0;
       for (let k = 0; k < n; k++) {
@@ -195,11 +211,28 @@ export class Terrain {
     let i = 0;
     while (i < pts.length - 1) {
       let j = i + 1;
-      while (j + 1 < pts.length && legCost(pts[i], pts[j + 1]) <= (acc[j + 1] - acc[i]) * 1.001) j++;
+      while (j + 1 < pts.length && legCost(pts[i], pts[j + 1], j + 1 > i + 1) <= (acc[j + 1] - acc[i]) * 1.001) j++;
       out.push(pts[j]);
       i = j;
     }
     return out;
+  }
+}
+
+/** Put the axis-aligned run that follows pts[0] on pts[0]'s own row or column (inside towns). */
+function alignRun(pts: Vec2[], inTown: (p: Vec2) => boolean): void {
+  const a = pts[0];
+  if (pts.length < 4 || !inTown(a)) return;
+  const p1 = pts[1];
+  const p2 = pts[2];
+  const vertical = Math.abs(p1.x - p2.x) < 1;
+  const horizontal = Math.abs(p1.y - p2.y) < 1;
+  if (vertical === horizontal) return;
+  const key = vertical ? p1.x : p1.y;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const q = pts[i];
+    if (Math.abs((vertical ? q.x : q.y) - key) > 1 || !inTown(q)) break;
+    pts[i] = vertical ? v(a.x, q.y) : v(q.x, a.y);
   }
 }
 
