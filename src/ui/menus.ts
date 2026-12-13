@@ -103,10 +103,26 @@ export class Menus {
     this.el.addEventListener('click', (e) => this.onClick(e));
     this.el.addEventListener('input', (e) => {
       const t = e.target as HTMLInputElement;
-      if (t.name === 'company') this.setup.name = t.value;
+      if (t.name === 'company') {
+        this.setup.name = t.value;
+        if (this.nameError && t.value.trim().length >= 2) {
+          this.nameError = '';
+          t.setAttribute('aria-invalid', 'false');
+          this.el.querySelector('.field .err')?.remove();
+        }
+      }
     });
     this.el.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') (e.target as HTMLInputElement).blur();
+      if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') {
+        e.preventDefault();
+        this.found();
+      }
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (this.screen === 'settings') this.closeSettings();
+        else if (this.screen === 'setup') this.cb.toTitle();
+      }
     });
   }
 
@@ -166,6 +182,7 @@ export class Menus {
         return this.cb.resume();
       case 'setup':
         if (this.meta) this.setup.name = this.meta.name;
+        this.nameError = '';
         return this.go('setup');
       case 'title':
         return this.cb.toTitle();
@@ -181,10 +198,8 @@ export class Menus {
       case 'diff':
         this.setup.difficulty = arg as Difficulty;
         return this.render();
-      case 'found': {
-        const name = this.setup.name.trim() || 'Valley Transit Co.';
-        return this.cb.start({ name, map: this.maps[this.setup.map].def, difficulty: this.setup.difficulty });
-      }
+      case 'found':
+        return this.found();
       case 'toggle': {
         const k = arg as 'sound' | 'haptics' | 'traffic';
         this.settings[k] = !this.settings[k];
@@ -196,6 +211,33 @@ export class Menus {
         this.cb.settingsChanged();
         return this.render();
     }
+  }
+
+  private nameError = '';
+  private busy = false;
+
+  /** Check the form, show the loading state, then start the company on the next frame. */
+  private found(): void {
+    if (this.busy) return;
+    const name = this.setup.name.trim();
+    if (name.length < 2) {
+      this.nameError = name ? 'At least 2 letters' : 'Give your company a name';
+      this.render();
+      const input = this.el.querySelector<HTMLInputElement>('input[name=company]');
+      input?.classList.add('shake');
+      input?.focus();
+      return;
+    }
+    this.nameError = '';
+    this.busy = true;
+    this.render();
+    // Let the loading state paint before the valley is generated.
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        this.busy = false;
+        this.cb.start({ name, map: this.maps[this.setup.map].def, difficulty: this.setup.difficulty });
+      }, 0),
+    );
   }
 
   private closeSettings(): void {
@@ -218,19 +260,20 @@ export class Menus {
       ? `<button class="cta" data-m="resume" style="--i:0"><span class="cta-text"><b>Continue</b><small>${esc(m.name)} · ${m.date}${Number.isFinite(m.cash) ? ` · ${money(m.cash)}` : ''}</small></span>${ARROW}</button>`
       : '';
     return `<div class="title-screen">
+      <div class="corner right">
+        <button class="round" data-m="help" aria-label="How to play">${BOOK}</button>
+        <button class="round" data-m="settings" aria-label="Settings">${COG}</button>
+      </div>
       <div class="brand">
         <div class="kicker">Est. 1950 · Rail &amp; Road</div>
         <h1 class="wordmark"><span class="w1">Small</span><span class="w2">Transit</span></h1>
         ${RAIL}
+        <p class="tagline">Build a railway empire from one station.</p>
       </div>
       <div class="stack">
         ${cont}
-        <button class="${m ? 'mbtn' : 'cta'}" data-m="setup" style="--i:${m ? 1 : 0}"><span class="cta-text"><b>New company</b>${m ? '' : '<small>Build a railway empire from one station</small>'}</span>${ARROW}</button>
-        <div class="pair" style="--i:${m ? 2 : 1}">
-          <button class="mbtn small" data-m="settings">${COG}<b>Settings</b></button>
-          <button class="mbtn small" data-m="help">${BOOK}<b>How to play</b></button>
-        </div>
-        ${m ? '<p class="fine" style="--i:3">Saved every month and when you leave. A new company replaces this one.</p>' : ''}
+        <button class="${m ? 'mbtn' : 'cta'}" data-m="setup" style="--i:${m ? 1 : 0}"><span class="cta-text"><b>New company</b>${m ? '' : '<small>Choose a valley and a budget</small>'}</span>${ARROW}</button>
+        ${m ? '<p class="fine" style="--i:2">Saved every month and when you leave. A new company replaces this one.</p>' : ''}
       </div>
     </div>`;
   }
@@ -241,23 +284,23 @@ export class Menus {
       .map(
         (m, i) => `<button class="map-card${i === st.map ? ' on' : ''}" data-m="map:${i}" aria-pressed="${i === st.map}">
           <div class="map-art">${mapSvg(m.def)}</div>
-          <b>${m.label}</b><small>${m.blurb}</small>
+          <b>${m.label}${i === 0 ? '<span class="rec">Recommended</span>' : ''}</b><small>${m.blurb}</small>
           <small class="dim">${m.def.towns.length} towns · ${((m.def.halfW * 2) / 1000).toFixed(1)} × ${((m.def.halfH * 2) / 1000).toFixed(1)} km</small>
         </button>`,
       )
       .join('');
     const diffs = (Object.keys(DIFFICULTY) as Difficulty[])
-      .map((d) => `<button class="${d === st.difficulty ? 'on' : ''}" data-m="diff:${d}"><b>${DIFFICULTY[d].label}</b><small>${money(DIFFICULTY[d].cash)}</small></button>`)
+      .map((d) => `<button class="${d === st.difficulty ? 'on' : ''}" data-m="diff:${d}" aria-pressed="${d === st.difficulty}"><b>${DIFFICULTY[d].label}</b><small>${d === 'standard' ? 'Recommended' : money(DIFFICULTY[d].cash)}</small></button>`)
       .join('');
     return `<div class="panel-wrap"><div class="panel setup-panel">
       <header><button class="round" data-m="title" aria-label="Back">${BACK}</button><div><small>New game</small><h2>Found your company</h2></div></header>
-      <label class="field"><span>Company name</span><input name="company" maxlength="28" autocomplete="off" spellcheck="false" value="${esc(st.name)}"/></label>
+      <label class="field"><span>Company name${this.nameError ? ` <b class="err" role="alert">${this.nameError}</b>` : ''}</span><input name="company" maxlength="28" autocomplete="off" spellcheck="false" enterkeyhint="go" aria-invalid="${!!this.nameError}" value="${esc(st.name)}"/></label>
       <div class="label">Region</div>
       <div class="maps">${maps}</div>
       <div class="label">Difficulty</div>
       <div class="seg3">${diffs}</div>
       <p class="hint-line">${DIFFICULTY[st.difficulty].hint}</p>
-      <button class="cta wide" data-m="found"><span class="cta-text"><b>Found company</b><small>Starting capital ${money(DIFFICULTY[st.difficulty].cash)}</small></span>${ARROW}</button>
+      <div class="sticky"><button class="cta wide${this.busy ? ' busy' : ''}" data-m="found" aria-busy="${this.busy}"><span class="cta-text"><b>${this.busy ? 'Founding your company…' : 'Found company'}</b><small>Starting capital ${money(DIFFICULTY[st.difficulty].cash)}</small></span>${ARROW}</button></div>
     </div></div>`;
   }
 
@@ -268,13 +311,11 @@ export class Menus {
     const gfx: [Graphics, string][] = [
       ['auto', 'Auto'],
       ['high', 'High'],
-      ['balanced', 'Balanced'],
       ['saver', 'Saver'],
     ];
     const hint: Record<Graphics, string> = {
-      auto: 'Starts at full detail and steps down if frames get slow.',
+      auto: 'Recommended. Full detail, stepping down only if frames get slow.',
       high: 'Full resolution and soft shadows. Best on recent phones.',
-      balanced: 'Lower resolution, simpler shadows.',
       saver: 'No shadows. Easiest on the battery.',
     };
     const inGame = this.from !== 'title' && this.from !== 'setup';
@@ -286,9 +327,9 @@ export class Menus {
         ${sw('traffic', 'Town traffic', 'Cars on the streets and country roads')}
       </div>
       <div class="label">Graphics</div>
-      <div class="seg4">${gfx.map(([g, l]) => `<button class="${s.graphics === g ? 'on' : ''}" data-m="gfx:${g}">${l}</button>`).join('')}</div>
+      <div class="seg3">${gfx.map(([g, l]) => `<button class="${s.graphics === g ? 'on' : ''}" data-m="gfx:${g}" aria-pressed="${s.graphics === g}"><b>${l}</b></button>`).join('')}</div>
       <p class="hint-line">${hint[s.graphics]}</p>
-      <button class="cta wide" data-m="close-settings"><span class="cta-text"><b>Done</b></span></button>
+      <div class="sticky"><button class="cta wide" data-m="close-settings"><span class="cta-text"><b>Done</b></span></button></div>
     </div></div>`;
   }
 

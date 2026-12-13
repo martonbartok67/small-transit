@@ -13,7 +13,7 @@ npm run build    # static build in dist/
 
 ## How to play
 
-- **Title screen:** a flyover of a running valley. **New company** picks a name, a region (Greater Valley: 10 towns; Classic Valley: 6 towns) and a difficulty (Relaxed $3M, Standard $1.5M, Tycoon $750k starting capital). **Settings** (also in the in-game Menu) toggle sound, vibration and town traffic and set graphics to Auto, High, Balanced or Saver.
+- **Title screen:** a flyover of a running valley. **New company** picks a name, a region (Greater Valley: 10 towns; Classic Valley: 6 towns) and a difficulty (Relaxed $3M, Standard $1.5M, Tycoon $800k starting capital). **Settings** (also in the in-game Menu) toggle sound, vibration and town traffic and set graphics to Auto, High or Saver.
 
 - **Station / Road stop tools:** tap the map to build. A stop inside the dashed ring around an industry ships and receives its cargo.
 - **Select:** drag from a stop to another stop of the same kind to build a line. Track and roads follow the land: rivers need bridges, hills cost more, and new track through a town clears the houses in its way. Country roads and town streets already exist, so road lines along them are almost free.

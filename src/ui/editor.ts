@@ -34,7 +34,7 @@ export interface EditorEvents {
   tapTown(t: Town): void;
   tapEmpty(): void;
   lineCreated(l: Line): void;
-  toast(msg: string): void;
+  toast(msg: string, bad?: boolean): void;
 }
 
 const DRAG_PX = 10;
@@ -278,7 +278,7 @@ export class Editor {
     this.lastHover = null;
     if (!d) return;
     const result = (r: Line | string, created = false) => {
-      if (typeof r === 'string') this.ev.toast(r);
+      if (typeof r === 'string') this.ev.toast(r, true);
       else if (created) this.ev.lineCreated(r);
     };
     switch (d.kind) {
@@ -307,7 +307,7 @@ export class Editor {
     const w = this.world();
     if (this.tool === 'rail' || this.tool === 'road') {
       const r = w.placeStop(this.tool, this.cursor);
-      if (typeof r === 'string') this.ev.toast(r);
+      if (typeof r === 'string') this.ev.toast(r, true);
       else buzz(12);
       return;
     }

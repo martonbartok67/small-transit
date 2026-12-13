@@ -1,5 +1,5 @@
 /** Player preferences, kept in local storage between visits. */
-export type Graphics = 'auto' | 'high' | 'balanced' | 'saver';
+export type Graphics = 'auto' | 'high' | 'saver';
 
 export interface Settings {
   sound: boolean;
@@ -14,7 +14,9 @@ const DEFAULTS: Settings = { sound: true, haptics: true, traffic: true, graphics
 function load(): Settings {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-    return { ...DEFAULTS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    const s: Settings = { ...DEFAULTS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    if (!['auto', 'high', 'saver'].includes(s.graphics)) s.graphics = 'auto'; // older 'balanced'
+    return s;
   } catch {
     return { ...DEFAULTS };
   }

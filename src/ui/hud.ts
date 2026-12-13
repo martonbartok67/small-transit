@@ -188,8 +188,14 @@ export class Hud {
     return { top: this.top.getBoundingClientRect().bottom + 6, bottom: window.innerHeight - this.bar.getBoundingClientRect().top + 6 };
   }
 
-  toast(msg: string, ms = 2200): void {
+  /** A short message at the top; `bad` marks an error, which shakes once. */
+  toast(msg: string, ms = 2200, bad = false): void {
     this.toastEl.textContent = msg;
+    this.toastEl.classList.remove('bad');
+    if (bad) {
+      void this.toastEl.offsetWidth; // restart the shake
+      this.toastEl.classList.add('bad');
+    }
     this.toastEl.style.opacity = '1';
     clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => (this.toastEl.style.opacity = '0'), ms);
@@ -313,7 +319,7 @@ export class Hud {
       case 'buy': {
         const [id, model] = arg.split('.');
         const r = w.addVehicle(Number(id), model);
-        this.toast(typeof r === 'string' ? r : `Bought a ${r.type.name}`);
+        this.toast(typeof r === 'string' ? r : `Bought a ${r.type.name}`, 2200, typeof r === 'string');
         return;
       }
       case 'sell': {
@@ -353,15 +359,15 @@ export class Hud {
         return this.replaceTop({ kind: 'line', id: n, confirmDelete: true });
       case 'demolish': {
         const why = w.removeStop(n);
-        if (why) this.toast(why);
+        if (why) this.toast(why, 2200, true);
         else this.openSheet(null);
         return;
       }
       case 'borrow':
-        if (!w.econ.borrow()) this.toast(`Loan limit is ${money(CONFIG.maxLoan)}`);
+        if (!w.econ.borrow()) this.toast(`Loan limit is ${money(CONFIG.maxLoan)}`, 2200, true);
         return;
       case 'repay':
-        if (!w.econ.repay()) this.toast(w.econ.loan > 0 ? 'Not enough cash to repay' : 'No loan to repay');
+        if (!w.econ.repay()) this.toast(w.econ.loan > 0 ? 'Not enough cash to repay' : 'No loan to repay', 2200, true);
         return;
       case 'price': {
         const mode = arg.slice(0, -1) as Mode;

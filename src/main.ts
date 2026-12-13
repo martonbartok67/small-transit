@@ -74,6 +74,7 @@ const SHOTS = [
   { p: v(2050, -260), zoom: 0.9, yaw: -1.6 },
 ];
 const SHOT_SECONDS = 12;
+const REDUCED_MOTION = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let shot = 0;
 let shotTime = 0;
 function frameShot(i: number): void {
@@ -161,7 +162,7 @@ const editor = new Editor(() => world, cam, {
     hud.toast(`${l.name} built. Buy ${l.mode === 'rail' ? 'a train or a freight train' : 'a bus or a truck'} to start service.`, 3500);
     buzz(8);
   },
-  toast: (m) => hud.toast(m),
+  toast: (m, bad) => hud.toast(m, 2200, bad),
 });
 
 const hud = new Hud(document.getElementById('hud')!, {
@@ -228,6 +229,7 @@ const menus = new Menus(document.getElementById('menus')!, MAPS, settings, {
       menus.hide();
       begin(w);
       persist();
+      hud.toast(`${company} is open for business. Build your first station.`, 3500);
       if (storage.get('st-help-seen') !== '1') hud.openHelp();
     });
   },
@@ -422,7 +424,7 @@ function frame(now: number) {
   if (!started) {
     // Title flyover: a slow turn around each shot, with a dip to black between them.
     shotTime += elapsed;
-    cam.rotateAt(cam.cx, cam.cy, elapsed * 0.035);
+    if (!REDUCED_MOTION) cam.rotateAt(cam.cx, cam.cy, elapsed * 0.035);
     if (shotTime > SHOT_SECONDS) {
       shotTime = -1;
       menus.dip(() => {

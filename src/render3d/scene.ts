@@ -365,10 +365,10 @@ export class Renderer3D {
 
   private autoQuality = true;
   /** Player's graphics choice: auto adapts to the frame rate; the others are fixed. */
-  setGraphics(g: 'auto' | 'high' | 'balanced' | 'saver'): void {
+  setGraphics(g: 'auto' | 'high' | 'saver'): void {
     this.autoQuality = g === 'auto';
     this.frameTimes.length = 0;
-    this.applyQuality(g === 'saver' ? 'low' : g === 'balanced' ? 'medium' : 'high');
+    this.applyQuality(g === 'saver' ? 'low' : 'high');
   }
 
   /** Ambient cars on the roads. */
