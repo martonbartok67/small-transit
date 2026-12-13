@@ -199,7 +199,13 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!pointers.has(e.pointerId)) return;
+  if (!pointers.has(e.pointerId)) {
+    if (e.pointerType === 'mouse' && pointers.size === 0 && started) {
+      editor.setPointer('mouse');
+      editor.hover(e.clientX, e.clientY);
+    }
+    return;
+  }
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pinch && pointers.size >= 2) {
     const now = midDist();
@@ -221,6 +227,7 @@ const release = (e: PointerEvent) => {
   if (!pinched && editor.active && pointers.size === 0) editor.up(e.clientX, e.clientY);
 };
 canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointerleave', () => editor.leave());
 canvas.addEventListener('pointercancel', (e) => {
   pointers.delete(e.pointerId);
   pinch = null;

@@ -91,7 +91,11 @@ export class Overlay {
     if (editor.tool === 'rail' || editor.tool === 'road' || layer === 'cargo') this.reach(world, editor.tool === 'road' ? 'road' : 'rail');
     const pv = editor.preview();
     this.lines(world, editor, layer, pv?.lineId ?? null);
-    if (pv) this.preview(world, editor);
+    if (pv) {
+      this.targets(world, editor, pv.mode, now);
+      this.preview(world, editor);
+    }
+    this.ghost(world, editor);
     this.stopMarkers(world, now);
     if (labels) this.labels(world);
   }
@@ -268,6 +272,64 @@ export class Overlay {
       const label = pv.reason ?? (pv.cost > 0 ? money(pv.cost) : 'Free');
       this.tag(label, cur.x + 24, cur.y - 28, pv.ok ? 'rgba(20,25,28,0.92)' : THEME.bad);
     }
+  }
+
+  /** While drawing a line: every stop it can join gets a soft ring, and the one it snapped to pulses. */
+  private targets(world: World, editor: Editor, mode: 'rail' | 'road', now: number): void {
+    const ctx = this.ctx;
+    const snapped = editor.snapped;
+    for (const s of world.stops) {
+      if (s.mode !== mode) continue;
+      const p = this.shows(s.pos, this.hf().deck(s.pos.x, s.pos.y) + 3, 30);
+      if (!p) continue;
+      if (s.id === snapped) {
+        const r = 20 + 3 * Math.sin(now / 120);
+        ctx.fillStyle = 'rgba(255,255,255,0.18)';
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 14, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+  }
+
+  /** The stop about to be built: its catchment, a guide to where it snapped, and why not if it can't go there. */
+  private ghost(world: World, editor: Editor): void {
+    const g = editor.ghost();
+    if (!g) return;
+    const ctx = this.ctx;
+    ctx.strokeStyle = g.ok ? 'rgba(111,220,140,0.95)' : 'rgba(255,106,85,0.95)';
+    ctx.fillStyle = g.ok ? 'rgba(111,220,140,0.12)' : 'rgba(255,106,85,0.12)';
+    ctx.lineWidth = 2;
+    this.ring(g.pos, CONFIG.stop[g.mode].catchment);
+    ctx.fill();
+    ctx.stroke();
+    const at = this.shows(g.pos, this.hf().at(g.pos.x, g.pos.y) + 2, 40);
+    const cur = this.shows(editor.cursor, this.hf().at(editor.cursor.x, editor.cursor.y), 40);
+    if (at && cur && Math.hypot(at.x - cur.x, at.y - cur.y) > 6) {
+      ctx.setLineDash([3, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cur.x, cur.y);
+      ctx.lineTo(at.x, at.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (at) {
+      const price = money(CONFIG.stop[g.mode].price);
+      this.tag(g.ok ? `${g.mode === 'rail' ? 'Station' : 'Stop'} ${price}` : g.reason ?? '', at.x + 22, at.y - 34, g.ok ? 'rgba(20,25,28,0.92)' : THEME.bad);
+    }
+    void world;
   }
 
   private tag(text: string, x: number, y: number, bg: string): void {

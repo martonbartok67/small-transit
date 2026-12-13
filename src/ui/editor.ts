@@ -60,6 +60,8 @@ export class Editor {
   cursor: Vec2 = v(0, 0);
   touch = false;
   selectedLine = -1;
+  /** A mouse is over the map with no button pressed (desktop), so the build ghost follows it. */
+  hovering = false;
   private lastHover: number | null = null;
 
   constructor(
@@ -70,6 +72,34 @@ export class Editor {
 
   setPointer(type: string): void {
     this.touch = type === 'touch';
+  }
+
+  /** Mouse moved over the map without a button pressed. */
+  hover(sx: number, sy: number): void {
+    this.cursor = this.cam.toWorld(sx, sy);
+    this.hovering = true;
+  }
+
+  leave(): void {
+    this.hovering = false;
+  }
+
+  /** The stop a line being drawn has snapped to, for the highlight. */
+  get snapped(): number | null {
+    return this.editing ? this.lastHover : null;
+  }
+
+  /**
+   * Where a stop would be built with the current tool: shown under the finger while pressing,
+   * or under the mouse while hovering. Already snapped to track, street or road.
+   */
+  ghost(): { mode: Mode; pos: Vec2; ok: boolean; reason: string | null } | null {
+    if (this.tool !== 'rail' && this.tool !== 'road') return null;
+    const pressing = this.drag?.kind === 'press';
+    if (!pressing && !(this.hovering && !this.touch)) return null;
+    const w = this.world();
+    const reason = w.canPlaceStop(this.tool, this.cursor);
+    return { mode: this.tool, pos: w.stopSpot(this.tool, this.cursor), ok: !reason, reason };
   }
 
   get active(): boolean {
@@ -198,6 +228,8 @@ export class Editor {
     if (hover === this.lastHover) return;
     this.lastHover = hover;
     if (hover === null) return;
+    // A small tick each time the line clicks onto a stop.
+    if (typeof navigator !== 'undefined') navigator.vibrate?.(6);
     if (e.kind === 'segment') this.enterSegment(e, hover);
     else if (e.kind === 'new' || e.kind === 'extend') this.enterEnd(e, hover);
   }
@@ -275,6 +307,7 @@ export class Editor {
     if (this.tool === 'rail' || this.tool === 'road') {
       const r = w.placeStop(this.tool, this.cursor);
       if (typeof r === 'string') this.ev.toast(r);
+      else if (typeof navigator !== 'undefined') navigator.vibrate?.(12);
       return;
     }
     if (this.tool === 'bulldoze') {

@@ -3,6 +3,7 @@ import {
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
+  CircleGeometry,
   Color,
   CylinderGeometry,
   DirectionalLight,
@@ -27,7 +28,9 @@ import {
   type Material,
   type Texture,
 } from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mainCargo, offsetPath, THEME, type Layer } from '../render/renderer';
+import { distToSegment } from '../sim/geom';
 import type { MapDef, Stop } from '../sim/types';
 import { loadOf, vehiclePose } from '../sim/vehicles';
 import { LINE_SPACING, type World } from '../sim/world';
@@ -45,6 +48,7 @@ import {
   waterMesh,
   type BuildingSet,
   type IndustryModel,
+  type Trees,
 } from './build';
 import { HeightField, WATER_Y } from './height';
 import { Overlay } from './overlay';
@@ -77,13 +81,20 @@ const smooth = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
+/** Draw a flat ribbon `level` steps nearer the camera than the ground, so overlapping layers stay in order. */
+function layered<M extends Material>(m: M, level: number): M {
+  m.polygonOffset = true;
+  m.polygonOffsetFactor = -level;
+  m.polygonOffsetUnits = -level * 2;
+  return m;
+}
+
 function dispose(o: Object3D): void {
   o.traverse((c) => {
     const m = c as Mesh;
     if (m.geometry) m.geometry.dispose();
     const mat = m.material as Material | Material[] | undefined;
-    if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
-    else mat?.dispose();
+    for (const x of Array.isArray(mat) ? mat : mat ? [mat] : []) if (!x.userData.shared) x.dispose();
   });
   o.removeFromParent();
 }
@@ -236,6 +247,14 @@ export class Renderer3D {
   private stopKey = '';
   private stops = new Group();
   private stopObjs = new Map<number, { obj: Group; stop: Stop }>();
+  private seenStops = new Set<number>();
+  private trees: Trees | null = null;
+  private treeKey = '';
+  /** Street, road and track centre lines, for lining stops up with what they stand on. */
+  private guides: { ax: number; ay: number; bx: number; by: number; kind: 'street' | 'road' | 'rail' }[] = [];
+  private guideKey = '';
+  private ghosts = new Map<string, Group>();
+  private ghostMat = new MeshStandardMaterial({ color: 0x6fdc8c, emissive: 0x2f8a4a, emissiveIntensity: 0.6, transparent: true, opacity: 0.55, depthWrite: false });
 
   private parts: Record<'body' | 'glass' | 'roof' | 'load' | 'dark', Parts>;
   private puffs: Puffs;
@@ -263,6 +282,8 @@ export class Renderer3D {
     this.overlay = new Overlay(this.ctx, () => this.hf!);
     this.loupeCam = new Camera(1e6, 1e6);
 
+    this.glass.userData.shared = true;
+    this.ghostMat.userData.shared = true;
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0004;
@@ -331,7 +352,9 @@ export class Renderer3D {
     this.land.add(terrainMesh(hf, groundTexture(world, hf), this.tex.detail));
     this.water = waterMesh(hf, this.tex.water);
     this.land.add(this.water);
-    this.land.add(treeMeshes(world, hf));
+    this.trees = treeMeshes(world, hf);
+    this.treeKey = '';
+    this.land.add(this.trees.group);
     this.industries = world.industries.map((ind) => industryModel(ind.kind, ind.pos, hf));
     for (const i of this.industries) this.land.add(i.group);
   }
@@ -352,8 +375,8 @@ export class Renderer3D {
       walk.seg(segs[i], segs[i + 1], segs[i + 2], segs[i + 3], 21, 0.6, hf.at, 30);
       road.seg(segs[i], segs[i + 1], segs[i + 2], segs[i + 3], 12, 0.9, hf.at, 30);
     }
-    this.streets = new Mesh(walk.geometry(), new MeshStandardMaterial({ color: 0xbdb6a8, roughness: 0.95 }));
-    const r = new Mesh(road.geometry(), new MeshStandardMaterial({ map: this.tex.street, roughness: 0.9 }));
+    this.streets = new Mesh(walk.geometry(), layered(new MeshStandardMaterial({ color: 0xbdb6a8, roughness: 0.95 }), 1));
+    const r = new Mesh(road.geometry(), layered(new MeshStandardMaterial({ map: this.tex.street, roughness: 0.9 }), 2));
     this.streets.add(r);
     this.streets.receiveShadow = true;
     r.receiveShadow = true;
@@ -372,6 +395,21 @@ export class Renderer3D {
     for (const p of paths) {
       roadEdge.add(p, 26, 1.0, hf.deck, 40);
       roads.add(p, 20, 1.3, hf.deck, 40);
+    }
+    // Round turning areas where a built road ends, so roads never stop dead.
+    const caps: BufferGeometry[] = [];
+    for (const w of world.wayList()) {
+      if (w.mode !== 'road') continue;
+      for (const e of [w.path[0], w.path[w.path.length - 1]]) {
+        const onRoad = world.map.roads.some((r) => r.some((q, i) => i > 0 && distToSegment(e, r[i - 1], q) < 6));
+        if (onRoad || world.inTown(e)) continue;
+        caps.push(new CircleGeometry(15, 24).rotateX(-Math.PI / 2).translate(e.x, hf.deck(e.x, e.y) + 1.2, e.y));
+      }
+    }
+    if (caps.length) {
+      const m = new Mesh(mergeGeometries(caps)!, layered(new MeshStandardMaterial({ color: 0x5b5955, roughness: 0.9 }), 4));
+      m.receiveShadow = true;
+      this.ways.add(m);
     }
     const ballast = new Ribbons();
     const rails = new Ribbons();
@@ -404,10 +442,11 @@ export class Renderer3D {
       mesh.receiveShadow = true;
       this.ways.add(mesh);
     };
-    add(roadEdge, new MeshStandardMaterial({ color: 0x8a8577, roughness: 1 }));
-    add(roads, new MeshStandardMaterial({ map: this.tex.road, roughness: 0.85 }));
-    add(ballast, new MeshStandardMaterial({ map: this.tex.ballast, roughness: 1 }));
-    add(rails, new MeshStandardMaterial({ map: this.tex.rail, roughness: 0.7, metalness: 0.15, transparent: false }));
+    // Each layer is pushed a little nearer the camera than the one below, so crossings never flicker.
+    add(roadEdge, layered(new MeshStandardMaterial({ color: 0x8a8577, roughness: 1 }), 3));
+    add(roads, layered(new MeshStandardMaterial({ map: this.tex.road, roughness: 0.85 }), 4));
+    add(ballast, layered(new MeshStandardMaterial({ map: this.tex.ballast, roughness: 1 }), 5));
+    add(rails, layered(new MeshStandardMaterial({ map: this.tex.rail, roughness: 0.7, metalness: 0.15 }), 6));
     if (pillars.length) {
       const pier = new InstancedMesh(new BoxGeometry(6, 1, 14), new MeshStandardMaterial({ color: 0x9c968c, roughness: 0.9 }), pillars.length);
       const m = new Matrix4();
@@ -421,32 +460,131 @@ export class Renderer3D {
     }
   }
 
-  private stopAngle(world: World, s: Stop): number {
-    for (const l of world.lines) {
-      for (const seg of l.segs) {
-        const p = seg.path;
-        if (p.length < 2) continue;
-        if (seg.a === s.id) return Math.atan2(p[1].y - p[0].y, p[1].x - p[0].x);
-        const n = p.length;
-        if (seg.b === s.id) return Math.atan2(p[n - 1].y - p[n - 2].y, p[n - 1].x - p[n - 2].x);
-      }
+  private syncGuides(world: World): void {
+    const key = `${this.houseKey}|${this.wayKey}`;
+    if (key === this.guideKey) return;
+    this.guideKey = key;
+    const g: typeof this.guides = [];
+    const segs = streetSegments(world);
+    for (let i = 0; i < segs.length; i += 4) g.push({ ax: segs[i], ay: segs[i + 1], bx: segs[i + 2], by: segs[i + 3], kind: 'street' });
+    const addPath = (path: { x: number; y: number }[], kind: 'road' | 'rail') => {
+      for (let i = 1; i < path.length; i++) g.push({ ax: path[i - 1].x, ay: path[i - 1].y, bx: path[i].x, by: path[i].y, kind });
+    };
+    for (const r of world.map.roads) addPath(r, 'road');
+    for (const w of world.wayList()) addPath(w.path, w.mode);
+    this.guides = g;
+  }
+
+  /** Direction of the nearest street, road or track of the given kinds within maxD. */
+  private nearestGuide(p: { x: number; y: number }, kinds: string[], maxD: number): { angle: number; d: number; kind: string } | null {
+    let best: { angle: number; d: number; kind: string } | null = null;
+    for (const s of this.guides) {
+      if (!kinds.includes(s.kind)) continue;
+      const dx = s.bx - s.ax;
+      const dy = s.by - s.ay;
+      const l2 = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((p.x - s.ax) * dx + (p.y - s.ay) * dy) / l2));
+      const d = Math.hypot(p.x - s.ax - dx * t, p.y - s.ay - dy * t);
+      if (d < maxD && (!best || d < best.d)) best = { angle: Math.atan2(dy, dx), d, kind: s.kind };
     }
-    return 0;
+    return best;
+  }
+
+  /** How a stop at p lines up: along its own line, else the track, street or road it stands on. */
+  private orient(world: World, mode: 'rail' | 'road', p: { x: number; y: number }, id?: number): { angle: number; kerb: number } {
+    if (mode === 'rail') {
+      if (id !== undefined) {
+        for (const l of world.lines) {
+          for (const seg of l.segs) {
+            const q = seg.path;
+            if (q.length < 2) continue;
+            if (seg.a === id) return { angle: Math.atan2(q[1].y - q[0].y, q[1].x - q[0].x), kerb: 0 };
+            const n = q.length;
+            if (seg.b === id) return { angle: Math.atan2(q[n - 1].y - q[n - 2].y, q[n - 1].x - q[n - 2].x), kerb: 0 };
+          }
+        }
+      }
+      const g = this.nearestGuide(p, ['rail'], 70) ?? this.nearestGuide(p, ['street', 'road'], 160);
+      return { angle: g?.angle ?? 0, kerb: 0 };
+    }
+    const g = this.nearestGuide(p, ['street', 'road'], 60);
+    return { angle: g?.angle ?? 0, kerb: g?.kind === 'street' ? 6.5 : 10.5 };
   }
 
   private syncStops(world: World): void {
-    const key = `${world.networkVersion}:${world.seed}:${world.stops.map((s) => s.id).join(',')}`;
+    const key = `${world.networkVersion}:${world.seed}:${world.stops.map((s) => s.id).join(',')}:${this.guideKey}`;
     if (key === this.stopKey) return;
     this.stopKey = key;
     for (const c of [...this.stops.children]) dispose(c);
     this.stopObjs.clear();
     const hf = this.hf!;
     for (const s of world.stops) {
-      const obj = stopModel(s.mode, this.stopAngle(world, s), { glass: this.glass });
+      const o = this.orient(world, s.mode, s.pos, s.id);
+      const freight = s.mode === 'road' && s.industries.length > 0 && !world.inTown(s.pos);
+      const obj = stopModel(s.mode, o.angle, { glass: this.glass }, o.kerb, freight);
       obj.position.set(s.pos.x, s.mode === 'rail' ? hf.deck(s.pos.x, s.pos.y) : hf.at(s.pos.x, s.pos.y), s.pos.y);
       this.stops.add(obj);
       this.stopObjs.set(s.id, { obj, stop: s });
+      // A burst of dust where something new was just built.
+      if (!this.seenStops.has(s.id)) {
+        this.seenStops.add(s.id);
+        if (world.time - s.bornAt < 1) {
+          const r = s.mode === 'rail' ? 50 : 16;
+          for (let i = 0; i < 18; i++) {
+            const a = (i / 18) * Math.PI * 2;
+            this.v3.set(s.pos.x + Math.cos(a) * r, obj.position.y + 2, s.pos.y + Math.sin(a) * r);
+            this.puffs.emit(this.v3, s.mode === 'rail' ? 22 : 10, 1.6, 6, 0.8);
+          }
+        }
+      }
     }
+  }
+
+  /** Trees make way for track, roads and stations. */
+  private syncTrees(world: World): void {
+    const key = `${this.wayKey}|${world.stops.length}|${world.seed}`;
+    if (!this.trees || key === this.treeKey) return;
+    this.treeKey = key;
+    const C = 25;
+    const cells = new Set<number>();
+    const mark = (x: number, y: number, r: number) => {
+      for (let i = Math.floor((x - r) / C); i <= Math.floor((x + r) / C); i++) {
+        for (let j = Math.floor((y - r) / C); j <= Math.floor((y + r) / C); j++) cells.add(i * 100_003 + j);
+      }
+    };
+    for (const w of world.wayList()) {
+      const r = w.mode === 'rail' ? (w.lanes * LINE_SPACING.rail) / 2 + 14 : 18;
+      for (const p of resample(w.path, 10)) mark(p.x, p.y, r);
+    }
+    for (const s of world.stops) mark(s.pos.x, s.pos.y, s.mode === 'rail' ? 64 : 24);
+    this.trees.clear((x, y) => cells.has(Math.floor(x / C) * 100_003 + Math.floor(y / C)));
+  }
+
+  /** A see-through model of the stop about to be built, green where it can go and red where not. */
+  private syncGhost(world: World, editor: Editor): void {
+    const gh = editor.ghost();
+    const o = gh ? this.orient(world, gh.mode, gh.pos) : null;
+    const key = gh && o ? `${gh.mode}:${o.kerb}` : '';
+    for (const [k, g] of this.ghosts) g.visible = k === key;
+    if (!gh || !o) return;
+    let g = this.ghosts.get(key);
+    if (!g) {
+      g = stopModel(gh.mode, 0, { glass: this.ghostMat }, o.kerb);
+      g.traverse((c) => {
+        const mesh = c as Mesh;
+        if (!mesh.isMesh) return;
+        if (mesh.material !== this.ghostMat) (mesh.material as Material).dispose();
+        mesh.material = this.ghostMat;
+        mesh.castShadow = false;
+      });
+      this.ghosts.set(key, g);
+      this.scene.add(g);
+    }
+    g.rotation.y = -o.angle;
+    const hf = this.hf!;
+    g.position.set(gh.pos.x, gh.mode === 'rail' ? hf.deck(gh.pos.x, gh.pos.y) : hf.at(gh.pos.x, gh.pos.y), gh.pos.y);
+    this.ghostMat.color.set(gh.ok ? 0x6fdc8c : 0xff6a55);
+    this.ghostMat.emissive.set(gh.ok ? 0x2f8a4a : 0x8a2a1f);
   }
 
   // ---------- per frame ----------
@@ -486,8 +624,10 @@ export class Renderer3D {
       const steam = t.type.key === 'steam' || t.type.key === 'goods';
       for (let c = 0; c < t.type.cars; c++) {
         const pose = vehiclePose(t, c * (len + gap));
-        const px = pose.p.x;
-        const pz = pose.p.y;
+        // Road vehicles keep to the right-hand lane.
+        const lane = rail ? 0 : 3.4;
+        const px = pose.p.x - pose.t.y * lane;
+        const pz = pose.p.y + pose.t.x * lane;
         const y = hf.deck(px, pz);
         const yf = hf.deck(px + pose.t.x * len * 0.5, pz + pose.t.y * len * 0.5);
         const yb = hf.deck(px - pose.t.x * len * 0.5, pz - pose.t.y * len * 0.5);
@@ -545,7 +685,7 @@ export class Renderer3D {
     const day = smooth(-0.12, 0.3, elev);
     this.night = 1 - day;
     const dusk = smooth(0.35, 0.02, Math.abs(elev)) * day;
-    const sunDir = new Vector3(Math.cos(a) * 0.8 + 0.25, Math.max(0.18, Math.abs(elev) * 0.9 + 0.15), -0.55).normalize();
+    const sunDir = new Vector3(Math.cos(a) * 0.8 + 0.25, Math.max(0.18, Math.abs(elev) * 0.9 + 0.15), 0.5).normalize();
     const target = this.v3.set(this.cam.x, 0, this.cam.y);
     const R = Math.min(3600, this.cam.distance * 0.85);
     this.sun.target.position.copy(target);
@@ -589,7 +729,10 @@ export class Renderer3D {
     this.syncMap(world);
     this.syncHouses(world);
     this.syncWays(world);
+    this.syncGuides(world);
     this.syncStops(world);
+    this.syncTrees(world);
+    this.syncGhost(world, editor);
     const running = world.time !== this.lastSim;
     const simDt = running && this.lastSim >= 0 ? Math.min(0.5, world.time - this.lastSim) : 0;
     this.lastSim = world.time;

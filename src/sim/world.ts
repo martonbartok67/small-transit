@@ -517,12 +517,28 @@ export class World {
   // ---------- building: stops ----------
 
   /** Where a stop tapped at `pos` actually goes: road stops in town sit on the nearest street. */
+  /**
+   * Where a stop tapped at `pos` actually goes. Stations snap onto existing track; road stops
+   * snap onto the nearest town street, country road or built road.
+   */
   stopSpot(mode: Mode, pos: Vec2): Vec2 {
-    if (mode !== 'road' || !this.inTown(pos)) return pos;
     const S = CONFIG.lot * CONFIG.streetEvery;
-    const sx = Math.round(pos.x / S) * S;
-    const sy = Math.round(pos.y / S) * S;
-    return Math.abs(pos.x - sx) < Math.abs(pos.y - sy) ? { x: sx, y: pos.y } : { x: pos.x, y: sy };
+    if (mode === 'rail') {
+      const track = nearestOn(this.wayPaths('rail'), pos, 60);
+      return track ?? pos;
+    }
+    if (this.inTown(pos)) {
+      const sx = Math.round(pos.x / S) * S;
+      const sy = Math.round(pos.y / S) * S;
+      return Math.abs(pos.x - sx) < Math.abs(pos.y - sy) ? { x: sx, y: pos.y } : { x: pos.x, y: sy };
+    }
+    return nearestOn([...this.map.roads, ...this.wayPaths('road')], pos, 70) ?? pos;
+  }
+
+  private wayPaths(mode: Mode): Vec2[][] {
+    const out: Vec2[][] = [];
+    for (const w of this.ways.values()) if (w.mode === mode) out.push(w.path);
+    return out;
   }
 
   canPlaceStop(mode: Mode, at: Vec2): string | null {
@@ -995,6 +1011,29 @@ export class World {
   industriesAt(s: Stop): Industry[] {
     return s.industries.map((i) => this.industries[i]);
   }
+}
+
+/** Closest point on any of the paths within maxD of p, or null. */
+function nearestOn(paths: Vec2[][], p: Vec2, maxD: number): Vec2 | null {
+  let best: Vec2 | null = null;
+  let bd = maxD;
+  for (const path of paths) {
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1];
+      const b = path[i];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const l2 = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+      const q = { x: a.x + dx * t, y: a.y + dy * t };
+      const d = dist(p, q);
+      if (d < bd) {
+        bd = d;
+        best = q;
+      }
+    }
+  }
+  return best;
 }
 
 export function money(n: number): string {

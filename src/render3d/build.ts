@@ -231,7 +231,13 @@ function treeGeometries(): { leafy: BufferGeometry; pine: BufferGeometry } {
 }
 
 /** Forests filled with trees and copses dotted across open country, as two instanced meshes. */
-export function treeMeshes(world: World, hf: HeightField): Object3D {
+export interface Trees {
+  group: Group;
+  /** Hide every tree for which `blocked` is true (under new track, roads and stops); show the rest. */
+  clear(blocked: (x: number, y: number) => boolean): void;
+}
+
+export function treeMeshes(world: World, hf: HeightField): Trees {
   let seed = 4242;
   const rnd = () => {
     seed = (seed * 16807) % 2147483647;
@@ -274,21 +280,34 @@ export function treeMeshes(world: World, hf: HeightField): Object3D {
   const up = new Vector3(0, 1, 0);
   const greens = ['#4f7d3a', '#5f8c40', '#3f6c34', '#6d9446', '#557a36'].map((c) => new Color(c));
   const pines = ['#2f5a36', '#36633a', '#2b4f31', '#3d6b3d'].map((c) => new Color(c));
+  const sets: { mesh: InstancedMesh; list: typeof items; mats: Matrix4[] }[] = [];
   for (const pine of [false, true]) {
     const list = items.filter((t) => t.pine === pine);
     const mesh = new InstancedMesh(pine ? geo.pine : geo.leafy, mat(0xffffff, { vertexColors: true, roughness: 0.9, flatShading: true }), list.length);
+    const mats: Matrix4[] = [];
     list.forEach((t, i) => {
       q.setFromAxisAngle(up, rnd() * Math.PI * 2);
       const s = t.s * (pine ? 1.15 : 1);
       mat4.compose(new Vector3(t.x, hf.at(t.x, t.y) - 0.5, t.y), q, new Vector3(s, s * (0.9 + rnd() * 0.35), s));
+      mats.push(mat4.clone());
       mesh.setMatrixAt(i, mat4);
       mesh.setColorAt(i, (pine ? pines : greens)[Math.floor(rnd() * 4.99) % (pine ? 4 : 5)]);
     });
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     group.add(mesh);
+    sets.push({ mesh, list, mats });
   }
-  return group;
+  const hidden = new Matrix4().makeScale(0, 0, 0);
+  return {
+    group,
+    clear(blocked) {
+      for (const { mesh, list, mats } of sets) {
+        list.forEach((t, i) => mesh.setMatrixAt(i, blocked(t.x, t.y) ? hidden : mats[i]));
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+    },
+  };
 }
 
 // ---------- buildings ----------
@@ -506,8 +525,8 @@ export function industryModel(kind: IndustryKind, at: Vec2, hf: HeightField): In
 
 // ---------- stops ----------
 
-/** Platform, canopy and station building, or a bus shelter with its sign. */
-export function stopModel(mode: 'rail' | 'road', angle: number, materials: { glass: Material }): Group {
+/** Platform, canopy and station building, or a bus shelter with its sign at the kerb `kerb` units from the road's middle. */
+export function stopModel(mode: 'rail' | 'road', angle: number, materials: { glass: Material }, kerb = 12, freight = false): Group {
   const g = new Group();
   const add = (o: Mesh) => {
     o.castShadow = true;
@@ -516,30 +535,44 @@ export function stopModel(mode: 'rail' | 'road', angle: number, materials: { gla
     return o;
   };
   if (mode === 'rail') {
-    const L = 110;
+    const L = 96;
     const W = 26;
-    // Platforms on both sides of the track.
+    // Platforms on both sides of the track, with yellow safety lines and canopies.
     for (const side of [-1, 1]) {
-      add(new Mesh(new BoxGeometry(L, 3, 9), mat(THEME.platform))).position.set(0, 1.5, side * (W / 2 - 1));
-      add(new Mesh(new BoxGeometry(L, 0.3, 1.2), mat('#e9c34a'))).position.set(0, 3.1, side * (W / 2 - 6));
-      for (let k = -2; k <= 2; k++) add(new Mesh(new CylinderGeometry(0.5, 0.5, 9, 6), mat('#4b5560'))).position.set(k * 18, 7.5, side * (W / 2));
+      add(new Mesh(new BoxGeometry(L, 3.2, 9), mat(THEME.platform))).position.set(0, 1.6, side * (W / 2 - 1));
+      add(new Mesh(new BoxGeometry(L, 0.3, 1.2), mat('#e9c34a'))).position.set(0, 3.3, side * (W / 2 - 4.6));
+      for (let k = -2; k <= 2; k++) add(new Mesh(new CylinderGeometry(0.5, 0.5, 9, 6), mat('#4b5560'))).position.set(k * 16, 7.5, side * (W / 2));
       const roof = add(new Mesh(new BoxGeometry(L * 0.85, 1, 11), mat(THEME.stationRoof, { metalness: 0.3, roughness: 0.6 })));
       roof.position.set(0, 12.5, side * (W / 2 - 1));
       roof.rotation.x = side * 0.12;
     }
-    // Station building behind one platform.
-    add(new Mesh(new BoxGeometry(44, 14, 16), mat('#c9a77f'))).position.set(0, 7, -W / 2 - 13);
+    // Paved forecourt and the station building on one side.
+    add(new Mesh(new BoxGeometry(L, 2.4, 26), mat('#b9b2a4', { roughness: 0.95 }))).position.set(0, 1.2, -W / 2 - 17);
+    add(new Mesh(new BoxGeometry(44, 14, 16), mat('#c9a77f'))).position.set(0, 9, -W / 2 - 14);
     const r = add(new Mesh(gableGeometry(), mat('#7a3e2e', { flatShading: true })));
-    r.position.set(0, 14, -W / 2 - 13);
+    r.position.set(0, 16, -W / 2 - 14);
     r.scale.set(48, 8, 19);
-    add(new Mesh(new BoxGeometry(6, 9, 1), materials.glass)).position.set(0, 4.5, -W / 2 - 4.6);
-    add(new Mesh(new BoxGeometry(5, 6, 5), mat('#e9ecef'))).position.set(16, 20, -W / 2 - 13);
+    add(new Mesh(new BoxGeometry(6, 9, 1), materials.glass)).position.set(0, 6.9, -W / 2 - 5.6);
+    add(new Mesh(new BoxGeometry(5, 6, 5), mat('#e9ecef'))).position.set(16, 22, -W / 2 - 14);
+  } else if (freight) {
+    // Loading dock: a concrete apron, a shed, pallets and a lamp.
+    add(new Mesh(new BoxGeometry(34, 1.2, 18), mat('#a8a397', { roughness: 0.95 }))).position.set(0, 0.6, kerb + 9);
+    add(new Mesh(new BoxGeometry(18, 10, 10), mat('#8c7f6a'))).position.set(-4, 5.6, kerb + 13);
+    const r = add(new Mesh(gableGeometry(), mat('#5f564b', { flatShading: true })));
+    r.position.set(-4, 10.6, kerb + 13);
+    r.scale.set(20, 4, 12);
+    for (const [x, z] of [[9, kerb + 5], [13, kerb + 5], [9, kerb + 9]]) add(new Mesh(new BoxGeometry(3.4, 3, 3.4), mat('#b08a55'))).position.set(x, 2.7, z);
+    add(new Mesh(new CylinderGeometry(0.4, 0.4, 12, 6), mat('#555'))).position.set(15, 6, kerb + 1);
+    add(new Mesh(new BoxGeometry(3, 1, 2), mat('#ffd27a', { emissive: '#ffb347', emissiveIntensity: 0.4 }))).position.set(15, 12, kerb + 1);
   } else {
-    add(new Mesh(new BoxGeometry(14, 0.8, 8), mat('#bdb6a8'))).position.set(0, 0.4, 14);
-    add(new Mesh(new BoxGeometry(12, 7, 0.6), materials.glass)).position.set(0, 4.3, 17.5);
-    add(new Mesh(new BoxGeometry(13, 0.8, 6), mat('#2d6cae'))).position.set(0, 8.2, 15.5);
-    add(new Mesh(new CylinderGeometry(0.4, 0.4, 13, 6), mat('#555'))).position.set(8, 6.5, 12);
-    add(new Mesh(new BoxGeometry(0.6, 4, 4), mat(THEME.busStop, { emissive: '#1f4f88', emissiveIntensity: 0.3 }))).position.set(8, 12, 12);
+    // Shelter on the pavement beside the kerb, facing the road.
+    add(new Mesh(new BoxGeometry(16, 0.8, 6), mat('#cfc8ba'))).position.set(0, 0.6, kerb + 2.5);
+    add(new Mesh(new BoxGeometry(12, 7, 0.6), materials.glass)).position.set(0, 4.5, kerb + 5);
+    add(new Mesh(new BoxGeometry(13, 0.8, 5.5), mat('#2d6cae'))).position.set(0, 8.4, kerb + 3);
+    add(new Mesh(new CylinderGeometry(0.4, 0.4, 13, 6), mat('#555'))).position.set(9, 6.5, kerb + 1);
+    add(new Mesh(new BoxGeometry(0.6, 4, 4), mat(THEME.busStop, { emissive: '#1f4f88', emissiveIntensity: 0.3 }))).position.set(9, 12, kerb + 1);
+    // A painted bay on the road.
+    add(new Mesh(new BoxGeometry(22, 0.2, 4), mat('#e8c860', { roughness: 0.8 }))).position.set(0, 1.5, kerb - 2.5);
   }
   g.rotation.y = -angle;
   return g;
