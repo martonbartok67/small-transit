@@ -45,6 +45,8 @@ Last pass: 14 Dec 2026. Checked by:
 | Alpha borders, soft layered shadows | Apply | Borders are `rgba(255,255,255,.1–.16)`. `--shadow` is three layers (1/4/12px). The orange CTA glow was replaced by that neutral shadow. |
 | Hero: one strong shape, real product, title, one line, 1 to 2 CTAs | Apply | The wordmark is the shape and the live 3D game is the image. Title plus one line: "Build a railway empire from one station." CTAs: Continue and New company only. |
 | No AI-slop tells | Apply | Removed: the light sweep on the CTA, the orange glow shadow, the glow ring on the selected map card, and the "✓" text glyph (now a drawn tick). There are no emoji, italics, reviews or external links. |
+| Frosted glass panels | Apply | At 78% opacity (muted text stays above 4.5:1 over bright meadow), the top bar, goal pill, toolbar, popovers, toasts, sheets and builder cards are translucent with an 18 to 22px backdrop blur and a 1px top highlight. Saver graphics (or Auto after it steps down) switches them to solid panels, so slow phones pay nothing. Sheets and builder cards use a denser glass (86%) so their rows stay readable. |
+| Premium 3D look | Apply | Sky dome with a horizon haze matching the fog, a lower sun for longer shadows, golden hour light, a shorter and brighter blue night, a lower camera at close zoom, noise-based meadow colours, headlamps after dark, waiting figures at stops and a tilt-shift blur on High. Checked with before and after phone screenshots by day, golden hour and night. |
 | Dark mode | Skip | The game UI is dark by design over a lit 3D map. A light theme would fight the night cycle. |
 
 ## 3. Motion
@@ -58,7 +60,8 @@ Last pass: 14 Dec 2026. Checked by:
 | Shake on errors | Apply | Error toasts (cannot afford, cannot build, loan limit) get a red border and a 280ms shake. So does the invalid name field. |
 | Stagger list items | Apply | Menu tiles and sheet lists enter 30ms apart, capped at 150ms. |
 | prefers-reduced-motion | Apply | All CSS animations and transitions drop to 1ms. The title flyover stops orbiting and only cuts between shots. |
-| Drag or overscroll physics, 3D tilt | Skip | Map panning is the game's own gesture code. Page overscroll is already disabled (`overscroll-behavior: none`). Tilt adds nothing to a map game. |
+| Drag or overscroll physics, 3D tilt | Apply (pan) | A flick on the map keeps it gliding and slowing for about a second; any touch stops it, and reduced motion turns it off. Page overscroll stays disabled (`overscroll-behavior: none`). Device tilt adds nothing to a map game. |
+| Money feedback | Apply | The cash figure rolls to its new value and glows green for 0.9s when money comes in. Reduced motion shows the new figure at once. |
 
 ## 4. Launch and SEO
 

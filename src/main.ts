@@ -42,6 +42,7 @@ const DEMO_SEED = 77;
 function demoWorld(): World {
   const w = new World(GREATER, DEMO_SEED);
   w.econ.cash = 1e9;
+  w.skipOpening();
   try {
     const st = (m: 'rail' | 'road', x: number, y: number) => {
       const s = w.placeStop(m, v(x, y));
@@ -453,6 +454,9 @@ function begin(w: World): void {
 const pointers = new Map<number, { x: number; y: number }>();
 let pinch: { dist: number; angle: number; mid: { x: number; y: number } } | null = null;
 let pinched = false;
+/** Pan velocity in screen px per second, so a flick keeps the map gliding after the finger lifts. */
+let glide: { vx: number; vy: number; x: number; y: number; t: number } | null = null;
+let gliding: { vx: number; vy: number; x: number; y: number } | null = null;
 
 const midDist = () => {
   const [a, b] = [...pointers.values()];
@@ -463,6 +467,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (!started || world.over || hud.helpOpen || menus.open) return;
   audio.unlock();
   flight = null;
+  glide = gliding = null;
   if (follow >= 0) {
     follow = -1;
     hud.toast('Stopped following');
@@ -499,14 +504,34 @@ canvas.addEventListener('pointermove', (e) => {
     if (da < -Math.PI) da += Math.PI * 2;
     cam.rotateAt(now.mid.x, now.mid.y, -da);
     pinch = now;
-  } else if (!pinched && editor.active) editor.move(e.clientX, e.clientY);
+  } else if (!pinched && editor.active) {
+    editor.move(e.clientX, e.clientY);
+    if (editor.drag?.kind === 'pan') {
+      const t = performance.now();
+      if (glide) {
+        const dt = Math.max(1, t - glide.t) / 1000;
+        const k = Math.min(1, dt * 12);
+        glide.vx += ((e.clientX - glide.x) / dt - glide.vx) * k;
+        glide.vy += ((e.clientY - glide.y) / dt - glide.vy) * k;
+        glide.x = e.clientX;
+        glide.y = e.clientY;
+        glide.t = t;
+      } else glide = { vx: 0, vy: 0, x: e.clientX, y: e.clientY, t };
+    }
+  }
 });
 
 const release = (e: PointerEvent) => {
   if (!pointers.has(e.pointerId)) return;
   pointers.delete(e.pointerId);
   if (pointers.size < 2) pinch = null;
-  if (!pinched && editor.active && pointers.size === 0) editor.up(e.clientX, e.clientY);
+  if (!pinched && editor.active && pointers.size === 0) {
+    const panning = editor.drag?.kind === 'pan';
+    editor.up(e.clientX, e.clientY);
+    // Let a flick carry on; a finger that stopped before lifting stays put.
+    if (panning && glide && !REDUCED_MOTION && performance.now() - glide.t < 80 && Math.hypot(glide.vx, glide.vy) > 120) gliding = { vx: glide.vx, vy: glide.vy, x: glide.x, y: glide.y };
+  }
+  glide = null;
 };
 canvas.addEventListener('pointerup', release);
 canvas.addEventListener('pointerleave', () => editor.leave());
@@ -548,6 +573,11 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('touchend', () => audio.unlock(), { passive: true });
+// A soft tick for every button in the HUD and menus.
+document.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement | null)?.closest?.('button');
+  if (b && !b.disabled) audio.click();
+});
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;
   if (started && !world.over) speed = 0;
@@ -563,6 +593,8 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 
 let last = performance.now();
 let acc = 0;
+let tiltOn = false;
+let lowOn = false;
 function frame(now: number) {
   const elapsed = Math.min(0.1, (now - last) / 1000);
   last = now;
@@ -592,6 +624,14 @@ function frame(now: number) {
   }
   if (!started) world.events.length = 0;
   stepFlight(elapsed);
+  if (gliding) {
+    const d = Math.min(0.05, elapsed);
+    cam.panBy(gliding.vx * d, gliding.vy * d, gliding.x, gliding.y);
+    const k = Math.exp(-d * 4.5);
+    gliding.vx *= k;
+    gliding.vy *= k;
+    if (Math.hypot(gliding.vx, gliding.vy) < 20) gliding = null;
+  }
   // The opening fast-forwards to the first fare, then drops back to normal speed.
   if (started && world.progress.current?.key === 'fare' && speed === 1 && !autoFast) {
     autoFast = true;
@@ -617,6 +657,11 @@ function frame(now: number) {
       if (st && renderer instanceof Renderer3D) renderer.pop(`s${st.id}`, st.pos, ev.amount);
       fareWindow.push({ t: now, amount: ev.amount });
       if (ev.amount >= 500) audio.coin();
+      // A horn now and then when a train pulls in where the player is looking.
+      if (st && st.mode === 'rail' && cam.zoomT > 0.3) {
+        const p = cam.toScreen(st.pos);
+        if (p.x > 0 && p.y > 0 && p.x < innerWidth && p.y < innerHeight) audio.horn();
+      }
     } else if (ev.type === 'step') {
       const s = STEPS[ev.step];
       const fare = fareWindow.reduce((n, f) => n + f.amount, 0);
@@ -664,7 +709,13 @@ function frame(now: number) {
   renderer.insets = title ? { top: 0, bottom: 0 } : hud.insets();
   if (renderer instanceof Renderer3D) {
     renderer.cinematic = title;
-    renderer.holdTime = title ? 0.47 : null;
+    renderer.holdTime = title ? 0.675 : null;
+    audio.ambience(title ? 0.4 : cam.zoomT, renderer.night);
+    // Miniature look: a soft focus blur at the top and bottom of the view, on capable phones only.
+    const tilt = renderer.quality === 'high';
+    if (tilt !== tiltOn) document.body.classList.toggle('tilt', (tiltOn = tilt));
+    const low = renderer.quality === 'low';
+    if (low !== lowOn) document.body.classList.toggle('lowfx', (lowOn = low));
   }
   renderer.draw(world, editor, now);
   requestAnimationFrame(frame);
