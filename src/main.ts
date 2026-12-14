@@ -1,3 +1,4 @@
+import { RANKS } from './sim/contracts';
 import { Audio } from './audio';
 import { Renderer, type Layer } from './render/renderer';
 import { Renderer3D } from './render3d/scene';
@@ -646,8 +647,18 @@ function frame(now: number) {
       hud.toast(ev.text, 5000);
       buzz([30, 80, 30]);
     } else if (ev.type === 'monthEnd') {
-      if (Economy.net(world.econ.last) > 0) audio.weekEnd();
+      if (Economy.operating(world.econ.last) > 0) audio.weekEnd();
+      // A one-line report each month once the opening is over (January gets the year review instead).
+      if (started && world.progress.done && ev.month % 12 !== 0 && !hud.helpOpen) hud.monthCard(world);
       persist();
+    } else if (ev.type === 'yearEnd') {
+      if (started && world.lines.length) hud.yearReview(ev.review);
+    } else if (ev.type === 'goal') {
+      // The opening celebrates its own steps; career goals take over after it.
+      if (!world.progress.done || (ev.reward <= 0 && ev.rank === null)) continue;
+      hud.celebrate(ev.title, ev.reward, ev.rank !== null ? `Goal reached · now a ${RANKS[ev.rank]}` : 'Goal reached');
+      audio.fanfare();
+      buzz([20, 40, 20, 40, 60]);
     } else if (ev.type === 'news') {
       // During the opening its own celebrations say what went well; good news waits in the News list.
       if (!world.progress.done && ev.news.tone === 'good') continue;
@@ -678,8 +689,7 @@ function frame(now: number) {
       if (ev.ok) audio.weekEnd();
       buzz(ev.ok ? [20, 40, 20, 40, 60] : [60, 80, 60]);
     } else if (ev.type === 'rank') {
-      audio.weekEnd();
-      buzz([30, 50, 30, 50, 90]);
+      // Announced with the goal that earned it.
     } else if (ev.type === 'bankrupt') {
       persist();
       audio.gameOver();
