@@ -609,7 +609,7 @@ describe('guided opening and two-tap building', () => {
     const chain = planLink(w, 'road', { kind: 'industry', id: farm.id }, { kind: 'industry', id: plant.id });
     expect(chain.ok).toBe(true);
     expect(chain.note).toBeUndefined();
-    expect(planLink(w, 'rail', { kind: 'town', id: a }, { kind: 'town', id: a }).ok).toBe(false);
+    expect(planLink(w, 'road', { kind: 'industry', id: farm.id }, { kind: 'industry', id: farm.id }).ok).toBe(false);
   });
 
   it('earns the first fare within half a minute, then walks the player through the opening', async () => {
@@ -651,6 +651,24 @@ describe('guided opening and two-tap building', () => {
     expect(line.stops.length).toBe(3);
     w.step(0.5);
     expect(w.progress.done).toBe(true);
+  });
+
+  it('plans a bus loop around a town tapped twice, and it carries people', async () => {
+    const { planLink, buildLink } = await import('../src/sim/planner');
+    const w = new World(VALLEY, 3);
+    const t = [...w.towns].sort((x, y) => y.pop - x.pop)[0];
+    const plan = planLink(w, 'rail', { kind: 'town', id: t.id }, { kind: 'town', id: t.id });
+    expect(plan.ok).toBe(true);
+    expect(plan.loop).toBe(true);
+    expect(plan.mode).toBe('road');
+    expect(plan.ends.length).toBeGreaterThanOrEqual(3);
+    expect(plan.reach).toBeGreaterThan(0);
+    expect(plan.total).toBeLessThan(150_000);
+    const line = must(buildLink(w, plan));
+    expect(line.loop).toBe(true);
+    expect(line.stops.every((id) => w.stopById(id)!.town === t.id)).toBe(true);
+    runMonths(w, 2);
+    expect(line.carriedLast).toBeGreaterThan(0);
   });
 
   it('keeps advanced systems off until they switch on, one at a time', () => {

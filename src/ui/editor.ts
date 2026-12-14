@@ -365,7 +365,7 @@ export class Editor {
       this.plan = null;
       this.linkA = place;
     } else if (!this.linkA) this.linkA = place;
-    else if (same(this.linkA)) this.linkA = null;
+    else if (same(this.linkA) && place.kind !== 'town') this.linkA = null;
     else {
       const w = this.world();
       const mode = this.linkMode ?? (carriesFor(w, this.linkA, place) === 'cargo' ? 'road' : 'rail');

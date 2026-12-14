@@ -101,6 +101,10 @@ export interface HudCallbacks {
   sheetChanged(sheet: Sheet | null): void;
   focus(target: { stop?: number; line?: number; town?: number; industry?: number }): void;
   follow(vehicleId: number): void;
+  /** Take back the last build. */
+  undo(): void;
+  /** Start the two-tap builder from this place. */
+  linkFrom(p: Place): void;
   /** Plan card: build, cancel, switch rail or road, extend or open a new line. */
   plan(act: 'build' | 'cancel' | 'mode' | 'extend', arg: string): void;
   /** Goal pill shortcuts that set up a line plan between two places. */
@@ -220,9 +224,16 @@ export class Hud {
     return { top: this.top.getBoundingClientRect().bottom + 6, bottom: window.innerHeight - edge + 6 };
   }
 
-  /** A short message at the top; `bad` marks an error, which shakes once. */
-  toast(msg: string, ms = 2200, bad = false): void {
+  /** A short message at the top; `bad` marks an error, which shakes once. An action adds a button. */
+  toast(msg: string, ms = 2200, bad = false, action?: { label: string; act: string }): void {
     this.toastEl.textContent = msg;
+    if (action) {
+      const b = document.createElement('button');
+      b.dataset.act = action.act;
+      b.textContent = action.label;
+      this.toastEl.append(b);
+    }
+    this.toastEl.classList.toggle('has-action', !!action);
     // Sit just under the top bar (and the contract pill, when it shows).
     this.toastEl.style.top = `${Math.round(this.top.getBoundingClientRect().bottom + 8)}px`;
     this.toastEl.classList.remove('bad');
@@ -232,7 +243,10 @@ export class Hud {
     }
     this.toastEl.style.opacity = '1';
     clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => (this.toastEl.style.opacity = '0'), ms);
+    this.toastTimer = window.setTimeout(() => {
+      this.toastEl.style.opacity = '0';
+      this.toastEl.classList.remove('has-action');
+    }, ms);
   }
 
   get helpOpen(): boolean {
@@ -316,6 +330,15 @@ export class Hud {
         this.advOpen = !this.advOpen;
         this.layersOpen = false;
         return;
+      case 'link-from': {
+        const [kind, id] = arg.split('.');
+        this.openSheet(null);
+        return this.cb.linkFrom({ kind: kind as Place['kind'], id: Number(id) } as Place);
+      }
+      case 'undo':
+        this.toastEl.style.opacity = '0';
+        this.toastEl.classList.remove('has-action');
+        return this.cb.undo();
       case 'plan-build':
         return this.cb.plan('build', '');
       case 'plan-cancel':
@@ -552,7 +575,7 @@ export class Hud {
     if (s.tool !== 'link' || this.sheet) return 'none';
     const p = s.plan;
     if (!p) return `a|${s.linkA ? `${s.linkA.kind}${s.linkA.id}` : ''}`;
-    return `p|${p.a.kind}${p.a.id}|${p.b.kind}${p.b.id}|${p.mode}|${p.extend}|${p.total}|${p.ok}|${w.econ.cash >= p.total}`;
+    return `p|${p.a.kind}${p.a.id}|${p.b.kind}${p.b.id}|${p.mode}|${p.loop}|${p.extend}|${p.total}|${p.ok}|${w.econ.cash >= p.total}`;
   }
 
   /** The two-tap builder's card: what to tap next, or the plan with its price and a Build button. */
@@ -560,7 +583,9 @@ export class Hud {
     if (s.tool !== 'link' || this.sheet) return '';
     const p = s.plan;
     if (!p) {
-      const text = s.linkA ? `From <b>${esc(placeName(w, s.linkA))}</b>. Now tap where the line goes.` : 'Tap a town to start. Industries and stops work too.';
+      const text = s.linkA
+        ? `From <b>${esc(placeName(w, s.linkA))}</b>. Now tap where the line goes${s.linkA.kind === 'town' ? ', or the same town again for a bus loop' : ''}.`
+        : 'Tap a town to start. Industries and stops work too.';
       return `<div class="plan-card hint-card"><span class="grow">${text}</span><button class="ghost" data-act="plan-cancel">Cancel</button></div>`;
     }
     const cargo = p.carries === 'cargo';
@@ -572,11 +597,11 @@ export class Hud {
     const ext = p.extend !== null ? w.lineById(p.extend) : undefined;
     const canExt = p.canExtend !== null ? w.lineById(p.canExtend) : undefined;
     const afford = w.econ.cash >= p.total;
-    const title = ext ? `Extend ${esc(ext.name)} to ${esc(p.ends[1].name)}` : `${esc(p.ends[0].name)} to ${esc(p.ends[1].name)}`;
+    const title = p.loop ? `Bus loop in ${esc(placeName(w, p.a))}` : ext ? `Extend ${esc(ext.name)} to ${esc(p.ends[1].name)}` : `${esc(p.ends[0].name)} to ${esc(p.ends[1].name)}`;
     return `<div class="plan-card" role="dialog" aria-label="New line">
-      <div class="plan-head"><span class="grow"><small>${ext ? 'Extend a line' : `New ${p.mode === 'rail' ? 'rail' : 'road'} line · ${km} km`}</small><b>${title}</b></span>
+      <div class="plan-head"><span class="grow"><small>${p.loop ? `${fresh} stops` : ext ? 'Extend a line' : `New ${p.mode === 'rail' ? 'rail' : 'road'} line · ${km} km`}${p.reach > 0 ? ` · reaches ${round(p.reach)} people` : ''}</small><b>${title}</b></span>
         <button class="close" data-act="plan-cancel" aria-label="Cancel">✕</button></div>
-      <div class="segs"><button class="seg${p.mode === 'rail' ? ' on' : ''}" data-act="plan-mode:rail">${cargo ? 'Freight train' : 'Train'}</button><button class="seg${p.mode === 'road' ? ' on' : ''}" data-act="plan-mode:road">${cargo ? 'Truck' : 'Bus'}</button></div>
+      ${p.loop ? '' : `<div class="segs"><button class="seg${p.mode === 'rail' ? ' on' : ''}" data-act="plan-mode:rail">${cargo ? 'Freight train' : 'Train'}</button><button class="seg${p.mode === 'road' ? ' on' : ''}" data-act="plan-mode:road">${cargo ? 'Truck' : 'Bus'}</button></div>`}
       ${canExt ? `<div class="segs"><button class="seg${ext ? ' on' : ''}" data-act="plan-extend:1">Extend ${esc(canExt.name)}</button><button class="seg${ext ? '' : ' on'}" data-act="plan-extend:0">New line</button></div>` : ''}
       <div class="rows">
         ${fresh ? row(`${fresh} new ${stopWord}${fresh > 1 ? 's' : ''}`, money(p.stopCost)) : ''}
@@ -594,7 +619,7 @@ export class Hud {
     const el = this.coachEl;
     // A rounded box around a button, or a circle on the map.
     let pt: { x: number; y: number; w: number; h: number; round: string } | null = null;
-    if (c && this.intros.length === 0 && this.help === null) {
+    if (c && this.intros.length === 0 && this.help === null && !this.advOpen && !this.layersOpen) {
       if (c.sel) {
         const target = document.querySelector<HTMLElement>(`#hud ${c.sel}`);
         const r = target?.getBoundingClientRect();
@@ -752,6 +777,7 @@ export class Hud {
         ${served ? ratingRows(w, st, parts) : ''}
         ${kinds.length ? `<div class="rows">${kinds.map((f) => `<div class="row"><span class="grow">${FREIGHT_LABEL(f)}</span>${lv(`w-${f}`, live[`w-${f}`])}</div>`).join('')}</div>` : '<p class="hint">Nobody is waiting.</p>'}
         ${inds.length ? `<h3>Industries in reach</h3><div class="list">${inds.map((i) => `<button class="list-row" data-act="open-industry:${i.id}"><span class="dot" style="background:${THEME.cargo[i.produces]}"></span><span class="grow">${i.name}<small>${INDUSTRY[i.kind].label}</small></span></button>`).join('')}</div>` : ''}
+        <button class="primary wide" data-act="link-from:stop.${st.id}">${lines.some((l) => !l.loop && (l.stops[0] === st.id || l.stops[l.stops.length - 1] === st.id)) ? 'Extend or start a line here' : 'New line from here'}</button>
         <h3>Lines</h3>
         ${lines.length ? `<div class="list">${lines.map((l) => this.lineRow(w, l)).join('')}</div>` : `<p class="hint">No line stops here yet. Tap New line and start here, or drag from this ${st.mode === 'rail' ? 'station to another station' : 'stop to another road stop'}.</p>`}
         ${lines.length === 0 ? `<button class="ghost danger" data-act="demolish:${st.id}">Demolish</button>` : ''}`,
@@ -955,7 +981,8 @@ export class Hud {
       key: `town|${id}|${w.month}`,
       title: t.name,
       sub: `${round(t.pop)} people · room to grow to about ${round(t.basePop * g.capFactor)}`,
-      body: `<div class="stats">
+      body: `<button class="primary wide" data-act="link-from:town.${t.id}">New line from ${esc(t.name)}</button>
+        <div class="stats">
           ${stat('Reach a stop', static_(pct(covered)))}
           ${stat('Trips last month', static_(round(t.tripsLast)))}
           ${stat('Growth last month', static_(`+${round(t.growthLast)}`))}
@@ -996,12 +1023,13 @@ export class Hud {
     if (TOWN_CARGO.includes(ind.produces)) takers.push('a stop in any town');
     const routeText = route
       ? `Ships ${CARGO_LABEL[ind.produces].toLowerCase()} from <b>${w.stopById(route.stop)!.name}</b> to <b>${w.stopById(route.dest)!.name}</b>.`
-      : `No route yet. Build a station or road stop inside the dashed ring, then a line with freight vehicles to ${takers.join(' or ')}.`;
+      : `No route yet. Tap Ship, then tap ${takers.join(' or ')}: the game builds the stops, the road and the first truck.`;
     return {
       key: `industry|${id}|${w.month}|${route?.stop}|${route?.dest}`,
       title: ind.name,
       sub: INDUSTRY[ind.kind].label,
-      body: `<div class="stats">
+      body: `<button class="primary wide" data-act="link-from:industry.${ind.id}">${route ? 'New line from here' : `Ship its ${CARGO_LABEL[ind.produces].toLowerCase()}`}</button>
+        <div class="stats">
           ${stat(`${CARGO_LABEL[ind.produces]} / month`, static_(round(out)))}
           ${stat('Shipped', static_(ind.producedLast > 0 ? pct(ind.shippedLast / ind.producedLast) : '·'))}
           ${ind.accepts ? stat(`${CARGO_LABEL[ind.accepts]} in`, static_(round(ind.receivedLast))) : ''}

@@ -385,27 +385,24 @@ export class Overlay {
     this.ring(placePos(world, plan.b), radius(plan.b));
     ctx.fill();
     ctx.stroke();
-    if (plan.path.length < 2) return;
+    if (!plan.paths.length) return;
     const ok = plan.ok;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 10;
-    ctx.strokeStyle = 'rgba(14,19,23,0.55)';
-    ctx.beginPath();
-    this.path(plan.path, 3);
-    ctx.stroke();
-    ctx.lineWidth = 6;
-    ctx.strokeStyle = ok ? '#f2a43a' : THEME.bad;
-    ctx.beginPath();
-    this.path(plan.path, 3);
-    ctx.stroke();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    const stroke = (width: number, style: string) => {
+      ctx.lineWidth = width;
+      ctx.strokeStyle = style;
+      for (const path of plan.paths) {
+        ctx.beginPath();
+        this.path(path, 3);
+        ctx.stroke();
+      }
+    };
+    stroke(10, 'rgba(14,19,23,0.55)');
+    stroke(6, ok ? '#f2a43a' : THEME.bad);
     ctx.setLineDash([8, 10]);
     ctx.lineDashOffset = -now / 40;
-    ctx.beginPath();
-    this.path(plan.path, 3);
-    ctx.stroke();
+    stroke(2, 'rgba(255,255,255,0.85)');
     ctx.setLineDash([]);
     ctx.lineDashOffset = 0;
     for (const e of plan.ends) {
