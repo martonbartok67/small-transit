@@ -2252,3 +2252,122 @@ body.lowfx .sheet {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+
+/* ---------- month report and year review ---------- */
+.month-slot {
+  position: absolute;
+  top: calc(132px + env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.month-card {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(360px, calc(100vw - 24px));
+  padding: 8px 16px;
+  border-radius: 16px;
+  text-align: left;
+  color: var(--ink);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  backdrop-filter: blur(18px) saturate(1.5);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-hi), var(--shadow);
+  animation: rise var(--t-ui) var(--ease) both;
+  cursor: pointer;
+}
+body.lowfx .month-card {
+  background: var(--panel);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.month-card small {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.month-card span span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.month-card b {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.month-card .grow {
+  min-width: 0;
+  flex: 1;
+}
+.pos {
+  color: #8de39a;
+}
+.card.year .stats {
+  grid-template-columns: 1fr 1fr 1fr;
+  margin: 12px 0;
+}
+.card.year .stat b small {
+  font-size: 11px;
+  font-weight: 700;
+}
+.card.year p {
+  font-size: 14px;
+}
+.yr-best {
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+.yr-best b {
+  color: var(--ink);
+}
+.yr-goal {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 16px;
+  background: rgba(242, 164, 58, 0.1);
+  border: 1px solid rgba(242, 164, 58, 0.3);
+  margin-bottom: 16px;
+}
+.yr-goal > small {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.yr-goal b {
+  font-size: 16px;
+}
+.goal .g-bonus {
+  order: 3;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.goal.done .g-bonus {
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .month-card {
+    animation: none;
+  }
+}
+/* News waits while a card is open over the map. */
+.overlay-slot:not(:empty) ~ .toast {
+  visibility: hidden;
+}

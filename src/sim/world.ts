@@ -7,13 +7,13 @@ import { Terrain, type WayMask } from './terrain';
 import { ContractDesk } from './contracts';
 import { Progress } from './progress';
 import { assignCatchment, blockAlong, buildTowns, growTown, isDry, lotKey, refreshPopulations, townRadius, type Lots } from './towns';
-import type { Carries, District, Freight, Group, House, Industry, Line, MapDef, Mode, News, Segment, SimEvent, Stop, Town, Vehicle, VehicleType } from './types';
+import type { Carries, District, Freight, Group, House, Industry, Line, MapDef, Mode, News, Segment, SimEvent, Stop, Town, Vehicle, VehicleType, YearReview } from './types';
 import { dock, loadOf, resyncVehicles, segPath, updateVehicle } from './vehicles';
 
 export const LINE_SPACING: Record<Mode, number> = { rail: 9, road: 7 };
 export const LINE_COLORS = 8;
 /** Bump when the save layout changes; older saves are then ignored. */
-export const SAVE_VERSION = 6;
+export const SAVE_VERSION = 7;
 
 /** Seconds between passenger spawning, cargo production and patience updates. */
 const TICK = 0.5;
@@ -218,6 +218,7 @@ export class World {
 
   step(dt: number): void {
     if (this.over) return;
+    this.yearMark ??= { delivered: this.delivered, cargo: this.deliveredCargo, value: this.companyValue() };
     this.time += dt;
     this.tickTimer -= dt;
     if (this.tickTimer <= 0) {
@@ -228,6 +229,8 @@ export class World {
       this.rateStops(TICK);
       this.wear(TICK);
       this.progress.check(this);
+      // Career goals pay out as soon as they are reached once the opening is over.
+      if (this.progress.done) this.desk.checkGoals(this);
     }
     for (const v of this.vehicles.slice()) updateVehicle(this, v, dt);
     this.chargeRunningCosts(dt);
@@ -305,6 +308,7 @@ export class World {
     this.turnCycle();
     const bankrupt = this.econ.closeMonth();
     if (this.monthIndex % 12 === 0) {
+      this.events.push({ type: 'yearEnd', review: this.yearReview() });
       this.econ.closeYear();
       const year = this.date().year;
       for (const m of Object.values(VEHICLES)) {
@@ -319,6 +323,39 @@ export class World {
       const left = CONFIG.bankruptMonths - this.econ.negativeMonths;
       this.events.push({ type: 'warning', text: `Cash is negative. Borrow or cut costs: ${left} month${left === 1 ? '' : 's'} until bankruptcy.` });
     }
+  }
+
+  /** Where the company stood on 1 January, for the year review (set on the first step). */
+  yearMark: { delivered: number; cargo: number; value: number } | null = null;
+
+  /** The year just ended, called on 1 January before the books roll over. */
+  private yearReview(): YearReview {
+    const y = this.econ.year;
+    const income = y.fares + y.freight + y.contracts;
+    const net = Economy.net(y);
+    const mark = this.yearMark ?? { delivered: 0, cargo: 0, value: this.companyValue() };
+    let best: YearReview['best'] = null;
+    for (const l of this.lines) {
+      const profit = l.history.slice(-12).reduce((a, b) => a + b, 0);
+      if (profit > 0 && (!best || profit > best.profit)) best = { name: l.name, profit };
+    }
+    const review: YearReview = {
+      year: this.date().year - 1,
+      income,
+      costs: income - net,
+      net,
+      operating: Economy.operating(y) + y.contracts,
+      invested: -(y.construction + y.vehicles),
+      riders: this.delivered - mark.delivered,
+      cargo: this.deliveredCargo - mark.cargo,
+      valueStart: mark.value,
+      valueEnd: this.companyValue(),
+      lines: this.lines.length,
+      towns: this.servedTowns().size,
+      best,
+    };
+    this.yearMark = { delivered: this.delivered, cargo: this.deliveredCargo, value: review.valueEnd };
+    return review;
   }
 
   private refreshCatchment(): void {
@@ -602,6 +639,11 @@ export class World {
   }
 
   /** Add a news item and show it. */
+  /** Record news without a toast (the caller announces it some other way). */
+  note(text: string, tone: News['tone']): void {
+    push(this.news, { month: this.monthIndex, text, tone }, 60);
+  }
+
   say(text: string, tone: News['tone']): void {
     const item = { month: this.monthIndex, text, tone };
     push(this.news, item, 60);
@@ -1152,6 +1194,7 @@ export class World {
       ways: [...this.ways.values()],
       desk: this.desk.save(),
       progress: this.progress.save(),
+      yearMark: this.yearMark,
     });
   }
 
@@ -1190,11 +1233,14 @@ export class World {
       w.ways = new Map((d.ways as Way[]).map((x) => [x.key, x]));
       w.desk.load(d.desk);
       w.progress.load(d.progress);
+      w.yearMark = d.yearMark ?? null;
       for (const way of w.ways.values()) blockAlong(w.lots, way.path, wayClearance(way));
       w.refreshMask();
       for (const st of w.stops) if (st.mode === 'rail') blockAlong(w.lots, [st.pos, st.pos], STATION_CLEARANCE);
       w.refreshCatchment();
       w.router.invalidate();
+      // Goals reached before they paid bonuses are marked done quietly.
+      if (raw.v < 7) w.desk.latchGoals(w);
       return w;
     } catch {
       return null;
@@ -1299,6 +1345,10 @@ function upgrade(d: any, fresh: World): any | null {
   if (d.v === 5) {
     // Version 6 adds the guided opening: a company saved before it has everything switched on.
     d = { ...d, v: 6, desk: { opened: true, ...d.desk }, progress: { step: 5, unlocked: ['contracts', 'ratings', 'breakdowns', 'cycle'] } };
+  }
+  if (d.v === 6) {
+    // Version 7 adds goal bonuses and the year review; nothing to convert.
+    d = { ...d, v: 7, yearMark: null };
   }
   return d.v === SAVE_VERSION ? d : null;
 }

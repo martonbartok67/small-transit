@@ -495,8 +495,10 @@ describe('contracts and goals', () => {
     const line = must(w.commitLine(null, 'rail', [a.id, b.id], false));
     expect(line).toBeTruthy();
     expect(w.desk.list[0].state).toBe('done');
-    expect(w.econ.month.contracts).toBe(200_000);
+    // The contract reward, plus the bonus for the "Complete a contract" career goal.
+    expect(w.econ.month.contracts).toBe(200_000 + 60_000);
     expect(w.desk.goalsDone).toContain('line');
+    expect(w.desk.goalsDone).toContain('contract1');
   });
 
   it('counts deliveries, and charges the penalty when a deadline is missed', () => {
@@ -703,4 +705,64 @@ describe('guided opening and two-tap building', () => {
     expect(back.progress.has('breakdowns')).toBe(true);
     expect(back.desk.opened).toBe(true);
   });
+});
+
+describe('career goals and reviews', () => {
+  it('pays a bonus for each career goal as it is reached, and climbs the ranks steadily', () => {
+    const w = new World(VALLEY, 4);
+    w.skipOpening();
+    runMonths(w, 24, sensible);
+    expect(w.over).toBeNull();
+    const goals = w.events.filter((e) => e.type === 'goal');
+    // A sensible company reaches its first bonus goals within the first year or two.
+    for (const key of ['line', 'towns3', 'pax1k', 'cargo1', 'lines5', 'fleet10']) expect(w.desk.goalsDone).toContain(key);
+    expect(goals.map((e) => (e.type === 'goal' ? e.key : ''))).toEqual(w.desk.goalsDone);
+    const paid = goals.reduce((n, e) => n + (e.type === 'goal' ? e.reward : 0), 0);
+    const listed = w.desk.goals(w).filter((g) => w.desk.goalsDone.includes(g.key)).reduce((n, g) => n + g.reward, 0);
+    expect(paid).toBe(listed);
+    expect(paid).toBeGreaterThan(0);
+    // Ranks: 2 goals for Local carrier, 5 for District operator.
+    expect(w.desk.rank()).toBeGreaterThanOrEqual(2);
+    const ranks = w.events.filter((e) => e.type === 'rank').map((e) => (e.type === 'rank' ? e.rank : -1));
+    expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+    expect(w.desk.toNextRank()).toBeGreaterThan(0);
+  }, 60_000);
+
+  it('reviews the year on 1 January with figures that add up', () => {
+    const w = new World(VALLEY, 6);
+    w.skipOpening();
+    runMonths(w, 12, sensible);
+    const ev = w.events.find((e) => e.type === 'yearEnd');
+    expect(ev).toBeTruthy();
+    if (ev?.type !== 'yearEnd') return;
+    const r = ev.review;
+    expect(r.year).toBe(CONFIG.startYear);
+    expect(r.income - r.costs).toBeCloseTo(r.net);
+    expect(r.net).toBeCloseTo(Economy.net(w.econ.lastYear));
+    // Profit from running the lines, less what went into track and vehicles, is the year's result.
+    expect(r.operating - r.invested).toBeCloseTo(r.net);
+    expect(r.invested).toBeGreaterThan(0);
+    expect(r.riders).toBeGreaterThan(0);
+    expect(r.riders).toBeLessThanOrEqual(w.delivered);
+    expect(r.valueStart).toBeCloseTo(CONFIG.startCash, -3);
+    expect(r.lines).toBe(w.lines.length);
+    if (r.best) expect(r.best.profit).toBeGreaterThan(0);
+    // The next review counts from here, and survives a save.
+    const back = must(World.load(VALLEY, w.save()) ?? 'reload failed');
+    expect(back.yearMark).toEqual(w.yearMark);
+  }, 60_000);
+
+  it('marks goals reached in an older save as done without paying for them again', () => {
+    const w = new World(VALLEY, 2);
+    w.skipOpening();
+    runMonths(w, 10, sensible);
+    const d = JSON.parse(w.save());
+    const old = { ...d, v: 6, yearMark: undefined, desk: { ...d.desk, goalsDone: [] } };
+    const back = must(World.load(VALLEY, JSON.stringify(old)) ?? 'old save refused');
+    expect(back.desk.goalsDone).toContain('line');
+    expect(back.econ.cash).toBeCloseTo(w.econ.cash);
+    back.events.length = 0;
+    runMonths(back, 1);
+    expect(back.events.filter((e) => e.type === 'goal' && w.desk.goalsDone.includes(e.key))).toEqual([]);
+  }, 60_000);
 });

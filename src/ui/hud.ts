@@ -1,7 +1,7 @@
 import { CARGO_LABEL, CONFIG, INDUSTRY, modelsFor, TOWN_CARGO } from '../sim/config';
 import { Economy } from '../sim/economy';
 import { MAX_ACTIVE, RANKS, type Contract } from '../sim/contracts';
-import type { Carries, Freight, Ledger, Line, Mode, Stop, Vehicle, VehicleType } from '../sim/types';
+import type { Carries, Freight, Ledger, Line, Mode, Stop, Vehicle, VehicleType, YearReview } from '../sim/types';
 import { loadOf } from '../sim/vehicles';
 import { money, type World } from '../sim/world';
 import { THEME, type Layer } from '../render/renderer';
@@ -168,6 +168,7 @@ export class Hud {
   private coachEl: HTMLElement;
   private planEl: HTMLElement;
   private cheerEl: HTMLElement;
+  private monthEl: HTMLElement;
   private cheerTimer = 0;
   /** Feature intro cards waiting to be shown, first one showing. */
   private intros: Feature[] = [];
@@ -184,7 +185,7 @@ export class Hud {
     private cb: HudCallbacks,
   ) {
     root.innerHTML =
-      '<div class="top"></div><div class="pop-slot"></div><div class="sheet-slot"></div><div class="plan-slot"></div><div class="bar"></div><div class="coach" hidden><i></i><span></span></div><div class="cheer-slot"></div><div class="overlay-slot"></div><div class="toast" style="opacity:0"></div>';
+      '<div class="top"></div><div class="month-slot"></div><div class="pop-slot"></div><div class="sheet-slot"></div><div class="plan-slot"></div><div class="bar"></div><div class="coach" hidden><i></i><span></span></div><div class="cheer-slot"></div><div class="overlay-slot"></div><div class="toast" style="opacity:0"></div>';
     this.top = root.querySelector('.top')!;
     this.bar = root.querySelector('.bar')!;
     this.sheetEl = root.querySelector('.sheet-slot')!;
@@ -194,6 +195,7 @@ export class Hud {
     this.coachEl = root.querySelector('.coach')!;
     this.planEl = root.querySelector('.plan-slot')!;
     this.cheerEl = root.querySelector('.cheer-slot')!;
+    this.monthEl = root.querySelector('.month-slot')!;
     root.addEventListener('click', (e) => this.onAct(e));
     // While a finger is on the sheet, keep its DOM still so scrolling and taps are never interrupted.
     this.sheetEl.addEventListener('pointerdown', () => {
@@ -251,19 +253,59 @@ export class Hud {
   }
 
   get helpOpen(): boolean {
-    return this.help !== null || this.intros.length > 0;
+    return this.help !== null || this.intros.length > 0 || this.review !== null;
   }
 
   /** A big moment: a step done, the first fare. Shows for a few seconds over the map. */
   celebrate(title: string, amount: number, sub = ''): void {
+    this.cheers.push({ title, amount, sub });
+    if (this.cheers.length === 1) this.showCheer();
+  }
+
+  private cheers: { title: string; amount: number; sub: string }[] = [];
+  private showCheer(): void {
+    const c = this.cheers[0];
+    if (!c) return;
     const bits = Array.from({ length: 14 }, (_, i) => {
       const a = (i / 14) * Math.PI * 2;
       return `<span style="--x:${Math.round(Math.cos(a) * 130)}px;--y:${Math.round(Math.sin(a) * 90)}px;--d:${(i % 4) * 40}ms"></span>`;
     }).join('');
-    this.cheerEl.innerHTML = `<div class="cheer" role="status"><div class="burst">${bits}</div><small>${esc(sub || 'Well done')}</small><b>${esc(title)}</b>${amount > 0 ? `<em>+${money(amount)}</em>` : ''}</div>`;
+    this.cheerEl.innerHTML = `<div class="cheer" role="status"><div class="burst">${bits}</div><small>${esc(c.sub || 'Well done')}</small><b>${esc(c.title)}</b>${c.amount > 0 ? `<em>+${money(c.amount)}</em>` : ''}</div>`;
     clearTimeout(this.cheerTimer);
-    this.cheerTimer = window.setTimeout(() => (this.cheerEl.innerHTML = ''), 2600);
+    this.cheerTimer = window.setTimeout(() => {
+      this.cheerEl.innerHTML = '';
+      this.cheers.shift();
+      // A short gap, so two cheers read as two moments.
+      if (this.cheers.length) this.cheerTimer = window.setTimeout(() => this.showCheer(), 250);
+    }, 2600);
   }
+
+  /** The month just closed, in one line under the top bar. Tapping it opens Finance. */
+  monthCard(w: World): void {
+    const e = w.econ.last;
+    const op = Economy.operating(e);
+    const { month } = w.date();
+    const prev = MONTHS[(month + 11) % 12];
+    const lines = [...w.lines].filter((l) => w.vehiclesOn(l.id).length).sort((a, b) => b.profitLast - a.profitLast);
+    const carried = w.lines.reduce((n, l) => n + l.carriedLast, 0);
+    const best = lines[0] && lines[0].profitLast > 0 ? `Best: ${esc(lines[0].name)} ${money(lines[0].profitLast)}` : '';
+    const worst = lines.length > 1 && lines[lines.length - 1].profitLast < 0 ? `${esc(lines[lines.length - 1].name)} lost ${money(-lines[lines.length - 1].profitLast)}` : '';
+    this.monthEl.innerHTML = `<button class="month-card" data-act="finance" aria-label="${prev} report">
+      <span class="grow"><small>${prev} report</small><span>${round(carried)} carried${best ? ` · ${best}` : ''}${worst ? ` · ${worst}` : ''}</span></span>
+      <b class="${op < 0 ? 'neg' : 'pos'}">${op >= 0 ? '+' : '−'}${money(Math.abs(op))}</b></button>`;
+    clearTimeout(this.monthTimer);
+    this.monthTimer = window.setTimeout(() => (this.monthEl.innerHTML = ''), 4200);
+  }
+  private monthTimer = 0;
+
+  /** The year in review on 1 January; the game waits until it is closed. */
+  yearReview(r: YearReview): void {
+    this.review = r;
+    this.monthEl.innerHTML = '';
+    if (!this.intros.length && this.help === null) this.cb.modal(true);
+    this.dirty = true;
+  }
+  private review: YearReview | null = null;
 
   /** Introduce a system that just switched on (one card at a time; the game waits). */
   intro(f: Feature): void {
@@ -360,6 +402,10 @@ export class Hud {
       }
       case 'intro-close':
         this.intros.shift();
+        if (!this.intros.length && !this.review) this.cb.modal(false);
+        return;
+      case 'year-close':
+        this.review = null;
         if (!this.intros.length) this.cb.modal(false);
         return;
       case 'layers':
@@ -1152,11 +1198,11 @@ export class Hud {
     const goalRow = (g: (typeof goals)[number]) => {
       const done = d.goalsDone.includes(g.key);
       const fmt = (x: number) => (g.format === 'money' ? money(x) : round(x));
-      return `<div class="goal${done ? ' done' : ''}"><span class="tick">${done ? '✓' : ''}</span><span class="grow">${g.title}${
+      return `<div class="goal${done ? ' done' : ''}"><span class="tick">${done ? '✓' : ''}</span>${g.reward ? `<em class="g-bonus">${money(g.reward)}</em>` : ''}<span class="grow">${g.title}${
         done ? '' : `<span class="meter"><span class="bar-track"><i style="width:${Math.min(100, (Math.max(0, g.value) / g.target) * 100)}%"></i></span><small>${fmt(Math.max(0, g.value))} / ${fmt(g.target)}</small></span>`
       }</span></div>`;
     };
-    const toNext = rank < RANKS.length - 1 ? 2 * (rank + 1) - d.goalsDone.length : 0;
+    const toNext = d.toNextRank();
     return {
       key: `contracts|${m}|${d.list.map((c) => `${c.id}${c.state}${Math.floor(c.progress)}`).join(',')}|${d.goalsDone.length}|${goals.map((g) => Math.floor((Math.max(0, g.value) / g.target) * 50)).join('')}`,
       title: 'Contracts',
@@ -1194,9 +1240,43 @@ export class Hud {
 
   private renderOverlay(): void {
     const f = this.intros[0];
-    this.set(this.overlay, 'overlay', this.help !== null ? `help:${this.help}` : f ? `intro:${f}` : 'none', () =>
-      this.help !== null ? this.helpCard() : f ? this.introCard(f) : '',
+    const r = this.review;
+    this.set(this.overlay, 'overlay', this.help !== null ? `help:${this.help}` : f ? `intro:${f}` : r ? `year:${r.year}` : 'none', () =>
+      this.help !== null ? this.helpCard() : f ? this.introCard(f) : r ? this.yearCard(r) : '',
     );
+  }
+
+  private yearCard(r: YearReview): string {
+    const w = this.world!;
+    const change = r.valueEnd - r.valueStart;
+    const pctChange = r.valueStart > 0 ? Math.round((change / r.valueStart) * 100) : 0;
+    const first = r.year === CONFIG.startYear;
+    const earning = r.operating > 0;
+    const headline = first ? 'Your first year' : earning && change >= 0 ? 'A good year' : earning ? 'Investing in growth' : 'A hard year';
+    const sum = earning
+      ? change >= 0
+        ? `Your lines made ${money(r.operating)} after running costs, and the company grew.`
+        : `Your lines made ${money(r.operating)} after running costs. Track and vehicles cost ${money(r.invested)}, and they keep earning for years.`
+      : 'Running costs were more than income. Look for lines that lose money, and add vehicles where people wait.';
+    const goal = w.desk.goals(w).find((g) => !w.desk.goalsDone.includes(g.key));
+    const fmt = (g: NonNullable<typeof goal>, x: number) => (g.format === 'money' ? money(x) : round(x));
+    const sign = (x: number) => `${x >= 0 ? '+' : '−'}${money(Math.abs(x))}`;
+    return `<div class="overlay"><div class="card intro year" role="dialog" aria-label="${r.year} in review">
+      <div class="step">${r.year} in review</div>
+      <h2>${headline}</h2>
+      <p>${sum}</p>
+      <div class="stats">
+        ${stat('Income', static_(money(r.income)))}
+        ${stat('Profit', static_(sign(r.operating), r.operating < 0))}
+        ${stat('Invested', static_(money(r.invested)))}
+        ${stat('Passengers', static_(round(r.riders)))}
+        ${stat('Cargo', static_(round(r.cargo)))}
+        ${stat('Worth', static_(`${money(r.valueEnd)} <small class="${change < 0 ? 'neg' : 'pos'}">${pctChange >= 0 ? '+' : ''}${pctChange}%</small>`))}
+      </div>
+      ${r.best ? `<p class="yr-best">Best line: <b>${esc(r.best.name)}</b>, ${money(r.best.profit)} profit.</p>` : ''}
+      ${goal ? `<div class="yr-goal"><small>Next goal${goal.reward ? ` · bonus ${money(goal.reward)}` : ''}</small><b>${esc(goal.title)}</b><span class="meter"><span class="bar-track"><i style="width:${Math.min(100, (Math.max(0, goal.value) / goal.target) * 100)}%"></i></span><small>${fmt(goal, Math.max(0, goal.value))} / ${fmt(goal, goal.target)}</small></span></div>` : ''}
+      <button class="primary wide" data-act="year-close">On to ${r.year + 1}</button>
+    </div></div>`;
   }
 
   private introCard(f: Feature): string {

@@ -251,4 +251,25 @@ export type SimEvent =
   | { type: 'rank'; rank: number }
   | { type: 'breakdown'; vehicle: number }
   | { type: 'step'; step: number; reward: number }
-  | { type: 'unlock'; feature: import('./progress').Feature };
+  | { type: 'unlock'; feature: import('./progress').Feature }
+  | { type: 'goal'; key: string; title: string; reward: number; rank: number | null }
+  | { type: 'yearEnd'; review: YearReview };
+
+/** The company's year at a glance, for the review card on 1 January. */
+export interface YearReview {
+  year: number;
+  income: number;
+  costs: number;
+  net: number;
+  /** Income less running costs, before building and buying. */
+  operating: number;
+  /** Spent on track, stops and vehicles (positive). */
+  invested: number;
+  riders: number;
+  cargo: number;
+  valueStart: number;
+  valueEnd: number;
+  lines: number;
+  towns: number;
+  best: { name: string; profit: number } | null;
+}
