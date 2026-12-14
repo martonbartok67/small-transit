@@ -2142,3 +2142,113 @@ h2 {
   padding: 0 16px;
   cursor: pointer;
 }
+
+/* Tilt-shift: the top and bottom of the map drift out of focus, like a model railway photo. */
+#tilt {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  display: none;
+}
+body.tilt #tilt {
+  display: block;
+}
+#tilt i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 24%;
+  -webkit-backdrop-filter: blur(2.5px);
+  backdrop-filter: blur(2.5px);
+}
+#tilt i:first-child {
+  top: 0;
+  -webkit-mask-image: linear-gradient(#000 20%, transparent);
+  mask-image: linear-gradient(#000 20%, transparent);
+}
+#tilt i:last-child {
+  bottom: 0;
+  -webkit-mask-image: linear-gradient(transparent, #000 80%);
+  mask-image: linear-gradient(transparent, #000 80%);
+}
+
+/* ---------- glass: panels let the valley show through, with a soft top highlight ---------- */
+:root {
+  --glass: rgba(22, 28, 34, 0.78);
+  --glass-edge: rgba(255, 255, 255, 0.1);
+  --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+.cash,
+.icon-btn,
+.bar,
+.objective,
+.toast,
+.pop,
+.adv,
+.plan-card,
+.hint-card {
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  backdrop-filter: blur(18px) saturate(1.5);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-hi), var(--shadow);
+}
+.icon-btn.on,
+.tool.on {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.icon-btn.on {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+/* Saver graphics: solid panels, no blur. */
+body.lowfx .cash,
+body.lowfx .icon-btn,
+body.lowfx .bar,
+body.lowfx .objective,
+body.lowfx .toast,
+body.lowfx .pop,
+body.lowfx .adv,
+body.lowfx .plan-card,
+body.lowfx .hint-card {
+  background: var(--panel);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.cash b {
+  font-family: ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  letter-spacing: -0.01em;
+}
+/* Money in: the balance glows green for a moment. */
+.cash.gain b {
+  animation: gain 0.9s var(--ease);
+}
+@keyframes gain {
+  0% {
+    color: #8de39a;
+    text-shadow: 0 0 12px rgba(120, 230, 140, 0.7);
+  }
+  100% {
+    color: inherit;
+    text-shadow: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cash.gain b {
+    animation: none;
+  }
+}
+/* Cards with more text get a denser glass so rows stay easy to read. */
+.sheet,
+.plan-card {
+  background: rgba(22, 28, 34, 0.86);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  backdrop-filter: blur(22px) saturate(1.4);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-hi), var(--shadow);
+}
+body.lowfx .sheet {
+  background: var(--paper);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}

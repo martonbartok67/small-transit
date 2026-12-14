@@ -40,7 +40,9 @@ npm run build    # static build in dist/
 - **Ticket prices** (in Finance) are set per mode from 50% to 200%. Dearer tickets earn more per rider but fewer people travel (demand × price^-1.5).
 - The game saves every month-end and when you leave the app; the title screen offers **Continue**.
 - Drag empty ground to move the map; pinch or scroll to zoom; twist two fingers (or Q and E) to turn the view. Space pauses; 1, 2 and 3 set the speed.
-- The map is a lit 3D landscape (Three.js) with shadows, a day and night cycle, smoke and lit windows. Quality steps down by itself on slow devices; without WebGL the game falls back to the original 2D map.
+- Drag empty ground to move the map; a flick keeps it gliding for a moment (not under reduced motion).
+- The map is a lit 3D landscape (Three.js): a gradient sky with a sun glow, long soft shadows, golden mornings and evenings, a short blue night with lit windows and train and bus headlamps, patchy meadow colours, smoke and steam, and little figures waiting at busy stops. On High graphics the top and bottom of the view drift out of focus like a model railway photo. Panels are frosted glass (solid on Saver). Quality steps down by itself on slow devices; without WebGL the game falls back to the original 2D map.
+- **Sound** (WebAudio, made in code): a soft breeze with birdsong by day and crickets at night (louder when zoomed in), a tick on buttons, a coin for fares, a two-tone horn now and then when a train pulls in on screen, and a fanfare for each goal.
 
 ## Architecture
 

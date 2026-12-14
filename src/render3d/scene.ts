@@ -1,6 +1,7 @@
 import type { Vec2 } from '../sim/geom';
 import {
   ACESFilmicToneMapping,
+  BackSide,
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
@@ -26,6 +27,7 @@ import {
   Quaternion,
   Scene,
   ShaderMaterial,
+  SphereGeometry,
   SRGBColorSpace,
   Vector3,
   WebGLRenderer,
@@ -254,7 +256,7 @@ export class Renderer3D {
   private ways = new Group();
   private stopKey = '';
   private stops = new Group();
-  private stopObjs = new Map<number, { obj: Group; stop: Stop }>();
+  private stopObjs = new Map<number, { obj: Group; stop: Stop; kerb: number }>();
   private seenStops = new Set<number>();
   private trees: Trees | null = null;
   private traffic = new Traffic();
@@ -271,7 +273,7 @@ export class Renderer3D {
   private ghosts = new Map<string, Group>();
   private ghostMat = new MeshStandardMaterial({ color: 0x6fdc8c, emissive: 0x2f8a4a, emissiveIntensity: 0.6, transparent: true, opacity: 0.55, depthWrite: false });
 
-  private parts: Record<'body' | 'glass' | 'roof' | 'load' | 'dark', Parts>;
+  private parts: Record<'body' | 'glass' | 'roof' | 'load' | 'dark' | 'lamp' | 'beam' | 'people', Parts>;
   private puffs: Puffs;
   private loupeCam: Camera;
 
@@ -280,7 +282,8 @@ export class Renderer3D {
   private lastNow = 0;
   private emitTimer = 0;
   private frameTimes: number[] = [];
-  private night = 0;
+  /** How dark it is, 0 (day) to 1 (night). */
+  night = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -303,7 +306,9 @@ export class Renderer3D {
     this.sun.shadow.mapSize.set(4096, 4096);
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 1.2;
-    this.scene.add(this.sun, this.sun.target, this.hemi, this.land, this.ways, this.stops, this.lineGroup);
+    this.skyDome.renderOrder = -10;
+    this.skyDome.frustumCulled = false;
+    this.scene.add(this.skyDome, this.sun, this.sun.target, this.hemi, this.land, this.ways, this.stops, this.lineGroup);
     this.scene.fog = new Fog(0xbcd3e6, 4000, 20000);
 
     const dark = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.4 });
@@ -313,7 +318,14 @@ export class Renderer3D {
       roof: new Parts(new MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.2 })),
       load: new Parts(new MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 })),
       dark: new Parts(dark, new CylinderGeometry(0.5, 0.5, 1, 10)),
+      // Headlamps and the pool of light they throw on the way ahead, after dark.
+      lamp: new Parts(new MeshBasicMaterial({ color: 0xffffff, toneMapped: false })),
+      people: null as unknown as Parts,
+      beam: new Parts(new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, blending: AdditiveBlending, depthWrite: false, toneMapped: false })),
     };
+    this.parts.people = new Parts(new MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 }), new CylinderGeometry(0.45, 0.55, 1, 6));
+    this.parts.people.mesh.castShadow = false;
+    for (const k of ['lamp', 'beam'] as const) this.parts[k].mesh.castShadow = this.parts[k].mesh.receiveShadow = false;
     for (const p of Object.values(this.parts)) this.scene.add(p.mesh);
     this.scene.add(this.traffic.bodies, this.traffic.cabins, this.traffic.lights);
     this.puffs = new Puffs(this.tex.puff);
@@ -579,7 +591,7 @@ export class Renderer3D {
       const obj = stopModel(s.mode, o.angle, { glass: this.glass }, o.kerb, freight);
       obj.position.set(s.pos.x, s.mode === 'rail' ? hf.deck(s.pos.x, s.pos.y) : hf.at(s.pos.x, s.pos.y), s.pos.y);
       this.stops.add(obj);
-      this.stopObjs.set(s.id, { obj, stop: s });
+      this.stopObjs.set(s.id, { obj, stop: s, kerb: o.kerb ?? 12 });
       // A burst of dust where something new was just built.
       if (!this.seenStops.has(s.id)) {
         this.seenStops.add(s.id);
@@ -699,6 +711,34 @@ export class Renderer3D {
     p.push(this.m, typeof color === 'string' ? this.col.set(color) : color);
   }
 
+  /** Little figures waiting on platforms and at bus shelters, more when more people wait. */
+  private drawPeople(world: World): void {
+    const P = this.parts.people;
+    if (this.cam.zoomT > 0.35) {
+      const coats = ['#3d5a80', '#c8553d', '#2a9d8f', '#e9c46a', '#6d597a', '#40434a', '#b5838d', '#f4f1de'];
+      for (const { obj, stop, kerb } of this.stopObjs.values()) {
+        const pax = world.waitingBy(stop).pax ?? 0;
+        if (pax < 1) continue;
+        const rail = stop.mode === 'rail';
+        const n = Math.min(rail ? 14 : 6, Math.ceil(pax / (rail ? 12 : 10)));
+        let h = stop.id * 2654435761;
+        const rnd = () => ((h = Math.imul(h ^ (h >>> 15), 2246822519) + 1) >>> 0) / 4294967296;
+        obj.updateMatrixWorld();
+        for (let i = 0; i < n; i++) {
+          const x = (rnd() - 0.5) * (rail ? 80 : 12);
+          const side = rail ? (rnd() < 0.5 ? -1 : 1) : 1;
+          const z = rail ? side * (13 + rnd() * 3) : kerb + 3.5 + rnd() * 2;
+          const y = rail ? 3.2 : 1;
+          const tall = 3.6 + rnd() * 0.9;
+          this.mp.compose(this.v3.set(x, y + tall / 2, z), this.q.identity(), this.s3.set(1.5, tall, 1.5));
+          this.m.multiplyMatrices(obj.matrixWorld, this.mp);
+          P.push(this.m, this.col.set(coats[Math.floor(rnd() * coats.length)]));
+        }
+      }
+    }
+    P.done();
+  }
+
   private drawVehicles(world: World, emit: boolean): void {
     const hf = this.hf!;
     const z = this.cam.zoom;
@@ -715,6 +755,7 @@ export class Renderer3D {
       const main = mainCargo(t);
       const fill = loadOf(t) / t.type.capacity;
       const steam = t.type.key === 'steam' || t.type.key === 'goods';
+      const lit = this.night > 0.25;
       for (let c = 0; c < t.type.cars; c++) {
         const pose = vehiclePose(t, c * (len + gap));
         // Road vehicles keep to the right-hand lane.
@@ -730,6 +771,16 @@ export class Renderer3D {
         this.q.multiply(this.qp);
         base.compose(this.v3.set(px, (y + (yf + yb) / 2) / 2 + 1.6, pz), this.q, this.s3.set(1, 1, 1));
         const loco = rail && c === 0;
+        if (lit && c === 0) {
+          const glow = smooth(0.25, 0.7, this.night);
+          const ly = rail ? H * (steam ? 0.55 : 0.32) : H * 0.3;
+          this.lampCol.set(0xfff1c8).multiplyScalar(0.4 + 0.6 * glow);
+          if (rail) this.part(P.lamp, base, len * 0.49, ly, 0, 1.2 * f, 1.4 * f, 1.4 * f, this.lampCol);
+          else for (const s of [-1, 1]) this.part(P.lamp, base, len * 0.49, ly, s * wid * 0.32, 0.8 * f, 1.1 * f, 1.3 * f, this.lampCol);
+          const bl = (rail ? 46 : 26) * f;
+          this.lampCol.set(0xffc870).multiplyScalar(0.35 * glow);
+          this.part(P.beam, base, len * 0.5 + bl * 0.5, -1.0, 0, bl, 0.2, wid * (rail ? 1.3 : 1.5), this.lampCol);
+        }
         if (loco) {
           if (steam) {
             this.part(P.body, base, 0.05 * len, H * 0.38, 0, len * 0.9, H * 0.62, wid * 0.8, t.type.livery);
@@ -768,17 +819,59 @@ export class Renderer3D {
     for (const p of Object.values(P)) p.done();
   }
 
+  private lampCol = new Color();
   private sky = new Color();
+  private zenith = new Color();
+  private skyDome = new Mesh(
+    new SphereGeometry(1, 32, 16),
+    new ShaderMaterial({
+      uniforms: {
+        uZenith: { value: new Color() },
+        uHorizon: { value: new Color() },
+        uSunDir: { value: new Vector3(0, 1, 0) },
+        uSunCol: { value: new Color() },
+      },
+      vertexShader: `varying vec3 vDir;
+void main() {
+  vDir = position;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`,
+      fragmentShader: `uniform vec3 uZenith;
+uniform vec3 uHorizon;
+uniform vec3 uSunDir;
+uniform vec3 uSunCol;
+varying vec3 vDir;
+void main() {
+  vec3 d = normalize(vDir);
+  float t = clamp(d.y, 0.0, 1.0);
+  vec3 col = mix(uHorizon, uZenith, pow(t, 0.55));
+  float s = max(dot(d, normalize(uSunDir)), 0.0);
+  col += uSunCol * (pow(s, 6.0) * 0.28 + pow(s, 300.0) * 1.4);
+  gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+      side: BackSide,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  /** Sun height over the horizon (-1..1) for a point in the day, 0..1: day runs 0..0.72, a short night after. */
+  private static sunElev(ph: number): { elev: number; az: number } {
+    const DAY = 0.72;
+    const a = ph < DAY ? (ph / DAY) * Math.PI : Math.PI + ((ph - DAY) / (1 - DAY)) * Math.PI;
+    return { elev: Math.sin(a), az: Math.cos(a) };
+  }
   private lighting(dt: number): void {
     this.dayClock = this.holdTime !== null ? this.holdTime * DAY_SECONDS : (this.dayClock + dt) % DAY_SECONDS;
     const ph = this.dayClock / DAY_SECONDS;
-    const a = ph * Math.PI * 2;
-    // Sun rises at ph = 0, sets at 0.5; the night half is shortened by a high moon.
-    const elev = Math.sin(a);
-    const day = smooth(-0.12, 0.3, elev);
+    const { elev, az } = Renderer3D.sunElev(ph);
+    const day = smooth(-0.14, 0.28, elev);
     this.night = 1 - day;
-    const dusk = smooth(0.35, 0.02, Math.abs(elev)) * day;
-    const sunDir = new Vector3(Math.cos(a) * 0.8 + 0.25, Math.max(0.18, Math.abs(elev) * 0.9 + 0.15), 0.5).normalize();
+    // Golden hour: a long warm spell when the sun is low.
+    const dusk = smooth(0.5, 0.12, Math.abs(elev)) * day;
+    // The sun never climbs very high, so shadows stay long and the land keeps its shape.
+    const sunDir = new Vector3(az * 0.85 + 0.2, Math.max(0.16, Math.abs(elev) * 0.62 + 0.12), 0.55).normalize();
     const target = this.v3.set(this.cam.x, 0, this.cam.y);
     const R = Math.min(3600, this.cam.distance * 0.85);
     this.sun.target.position.copy(target);
@@ -791,32 +884,39 @@ export class Renderer3D {
     sc.near = 100;
     sc.far = 12000;
     sc.updateProjectionMatrix();
-    const sunCol = new Color(0xfff2dc).lerp(new Color(0xffa45c), dusk);
-    const moon = new Color(0x8fa8d8);
+    const sunCol = new Color(0xffe9cc).lerp(new Color(0xff9a50), dusk * 0.85);
+    const moon = new Color(0x9db4e6);
     this.sun.color.copy(sunCol).lerp(moon, this.night);
-    this.sun.intensity = 0.9 + 1.95 * day;
-    this.hemi.color.set(0xcfe4ff).lerp(new Color(0x5a78b0), this.night);
-    this.hemi.groundColor.set(0x5a6a3a).lerp(new Color(0x2a3646), this.night);
-    this.hemi.intensity = 1.0 + 0.15 * day;
-    this.sky.set(0xa9cbe8).lerp(new Color(0xf2b48a), dusk * 0.7).lerp(new Color(0x1b2a46), this.night);
+    this.sun.intensity = 1.0 + 1.9 * day;
+    this.hemi.color.set(0xcfe2ff).lerp(new Color(0xffcfa6), dusk * 0.6).lerp(new Color(0x6a88c4), this.night);
+    this.hemi.groundColor.set(0x5c6a3c).lerp(new Color(0x34405a), this.night);
+    this.hemi.intensity = 1.05 + 0.1 * day;
+    // Sky: a pale haze at the horizon under a deeper blue, warm at golden hour, deep blue at night.
+    this.sky.set(0xcfe0ee).lerp(new Color(0xf6c398), dusk * 0.8).lerp(new Color(0x24365c), this.night);
+    this.zenith.set(0x5e9ad6).lerp(new Color(0x7d8fc4), dusk * 0.5).lerp(new Color(0x0d1730), this.night);
     this.scene.background = this.sky;
+    const sm = this.skyDome.material as ShaderMaterial;
+    sm.uniforms.uHorizon.value.copy(this.sky);
+    sm.uniforms.uZenith.value.copy(this.zenith);
+    sm.uniforms.uSunDir.value.copy(sunDir);
+    sm.uniforms.uSunCol.value.set(0xffd6a0).multiplyScalar(day * (0.6 + dusk * 0.8));
     const fog = this.scene.fog as Fog;
     fog.color.copy(this.sky);
     const d = this.cam.distance;
-    fog.near = d * 1.6;
-    fog.far = d * 5.5;
-    this.gl.toneMappingExposure = 1.05 + this.night * 0.25;
+    fog.near = d * 1.5;
+    fog.far = d * 4.8;
+    this.gl.toneMappingExposure = 1.08 + this.night * 0.3;
     for (const m of this.buildings?.glow ?? []) m.emissiveIntensity = this.night * 1.8;
     this.glass.emissiveIntensity = this.night * 0.9;
     for (const i of this.industries) for (const l of i.lamps) l.emissiveIntensity = this.night * 2.5;
     if (this.lamps) this.lamps.heads.color.set(0x555a60).lerp(new Color(0xffe2a0), smooth(0.3, 0.7, this.night));
     if (this.lampGlow) (this.lampGlow.material as PointsMaterial).opacity = smooth(0.35, 0.8, this.night) * 0.75;
-    this.puffs.material.uniforms.uColor.value.set(0xf0f0f0).lerp(new Color(0x6c7688), this.night);
+    this.puffs.material.uniforms.uColor.value.set(0xf4f0ea).lerp(new Color(0x6c7688), this.night);
   }
 
   /** Start the day cycle at morning (a new game should not open into the night). */
   morning(): void {
-    this.dayClock = DAY_SECONDS * 0.06;
+    this.dayClock = DAY_SECONDS * 0.07;
   }
 
   /** Float "+$" up from a place on the map (see Overlay.pop). */
@@ -866,8 +966,11 @@ export class Renderer3D {
     this.traffic.update(simDt > 0 ? dt : 0, this.hf!, this.cam.zoom, this.night, avoid);
     if (this.water) (this.water.material as MeshStandardMaterial).normalMap!.offset.set((now / 60000) % 1, (now / 90000) % 1);
     this.drawVehicles(world, emit);
+    this.drawPeople(world);
 
     const cam = this.cam.sync();
+    this.skyDome.position.copy(cam.position);
+    this.skyDome.scale.setScalar(cam.far * 0.9);
     this.puffs.material.uniforms.uScale.value = (this.h * this.dpr) / (2 * Math.tan((cam.fov * Math.PI) / 360));
     this.gl.setScissorTest(false);
     this.gl.render(this.scene, cam);

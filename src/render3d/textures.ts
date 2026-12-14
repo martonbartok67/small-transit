@@ -26,6 +26,39 @@ function tex(c: HTMLCanvasElement, repeat: boolean, srgb = true): CanvasTexture 
   return t;
 }
 
+/** Smooth value noise from an integer hash; returns 0..1. */
+function hash2(x: number, y: number): number {
+  let h = (x * 374761393 + y * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+function vnoise(x: number, y: number): number {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi);
+  const b = hash2(xi + 1, yi);
+  const c = hash2(xi, yi + 1);
+  const d = hash2(xi + 1, yi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+/** Fractal noise, 0..1, with the given base frequency. */
+function fbm(x: number, y: number, f: number, oct = 4): number {
+  let s = 0;
+  let amp = 0.5;
+  let norm = 0;
+  for (let o = 0; o < oct; o++) {
+    s += vnoise(x * f, y * f) * amp;
+    norm += amp;
+    amp *= 0.5;
+    f *= 2.03;
+  }
+  return s / norm;
+}
+
 const mix = (a: number[], b: number[], t: number) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
 /** Farm fields around each farm: a patchwork of rotated plots (same layout as the 2D map). */
@@ -65,25 +98,39 @@ export function groundTexture(world: World, hf: HeightField): Texture {
   const H = Math.round((W * hf.ny) / hf.nx);
   const [c, ctx] = canvas(W, H);
   const img = ctx.createImageData(W, H);
-  const grass = [116, 150, 78];
-  const grass2 = [139, 166, 86];
-  const hill = [168, 160, 98];
-  const rock = [128, 122, 112];
-  const snow = [236, 240, 244];
-  const sand = [196, 182, 134];
+  const grass = [122, 166, 80];
+  const grass2 = [158, 188, 94];
+  const meadow = [186, 190, 100];
+  const deep = [94, 140, 70];
+  const hill = [176, 160, 100];
+  const rock = [134, 126, 116];
+  const snow = [238, 242, 246];
+  const sand = [204, 188, 140];
   const r = rng(11);
+  const nBig = new Float32Array(W >> 1);
+  const nSmall = new Float32Array(W >> 1);
   for (let py = 0; py < H; py++) {
-    const j = Math.min(hf.ny - 1, Math.round((py / (H - 1)) * (hf.ny - 1)));
+    const fy = (py / (H - 1)) * (hf.ny - 1);
+    const j = Math.min(hf.ny - 1, Math.round(fy));
     for (let px = 0; px < W; px++) {
-      const i = Math.min(hf.nx - 1, Math.round((px / (W - 1)) * (hf.nx - 1)));
+      const fx = (px / (W - 1)) * (hf.nx - 1);
+      const i = Math.min(hf.nx - 1, Math.round(fx));
       const k = j * hf.nx + i;
-      const x = hf.x0 + i * hf.cell;
-      const y = hf.y0 + j * hf.cell;
+      const x = hf.x0 + fx * hf.cell;
+      const y = hf.y0 + fy * hf.cell;
       const h = hf.raw(i, j);
-      const n = Math.sin(x * 0.011) * Math.cos(y * 0.013) * 0.5 + Math.sin(x * 0.031 + y * 0.027) * 0.5;
-      let col = mix(grass, grass2, 0.5 + 0.5 * n);
+      // Broad patches of lush and dry grass, then small tufts on top (sampled every other pixel: it is smooth).
+      if ((py & 1) === 0 && (px & 1) === 0) {
+        nBig[px >> 1] = fbm(x, y, 0.0016, 4);
+        nSmall[px >> 1] = fbm(x + 913, y - 377, 0.012, 2);
+      }
+      const big = nBig[px >> 1];
+      const small = nSmall[px >> 1];
+      let col = mix(deep, grass, Math.min(1, Math.max(0, big * 2.2 - 0.5)));
+      col = mix(col, grass2, Math.max(0, big - 0.5) * 1.6);
+      col = mix(col, meadow, Math.max(0, small - 0.62) * 1.4);
       const hl = hf.hillness[k];
-      col = mix(col, hill, Math.min(1, hl * 1.3) * 0.75);
+      col = mix(col, hill, Math.min(1, hl * 1.3) * 0.7);
       if (h > 120) col = mix(col, rock, Math.min(1, (h - 120) / 80));
       if (h > 300) col = mix(col, snow, Math.min(1, (h - 300) / 60));
       col = mix(col, sand, hf.wetness[k]);

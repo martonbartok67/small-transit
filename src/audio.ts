@@ -112,6 +112,108 @@ export class Audio {
     this.tone(1046.5, t + 0.3, 0.9, 0.1, 'triangle');
   }
 
+  private lastClick = 0;
+  /** A soft tick for buttons. */
+  click(): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (t - this.lastClick < 0.05) return;
+    this.lastClick = t;
+    this.tone(1760, t, 0.04, 0.07, 'triangle');
+    this.noise(t, 0.025, 0.12, 2400);
+  }
+
+  private lastHorn = -1e9;
+  /** A two-tone train horn as a train pulls in, at most every 25 seconds. */
+  horn(): void {
+    if (!this.ctx || !this.master || this.muted) return;
+    const t = this.ctx.currentTime;
+    if (t - this.lastHorn < 25) return;
+    this.lastHorn = t;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 1400;
+    f.connect(this.master);
+    const blast = (at: number, dur: number) => {
+      for (const hz of [311.13, 369.99]) {
+        const o = this.ctx!.createOscillator();
+        const g = this.ctx!.createGain();
+        o.type = 'sawtooth';
+        o.frequency.value = hz;
+        g.gain.setValueAtTime(0, at);
+        g.gain.linearRampToValueAtTime(0.07, at + 0.06);
+        g.gain.setValueAtTime(0.07, at + dur - 0.08);
+        g.gain.linearRampToValueAtTime(0, at + dur);
+        o.connect(g).connect(f);
+        o.start(at);
+        o.stop(at + dur + 0.05);
+      }
+    };
+    blast(t + 0.02, 0.32);
+    blast(t + 0.45, 0.7);
+  }
+
+  // ---------- ambience: wind and birds by day, crickets at night ----------
+  private amb: GainNode | null = null;
+  private nextCall = 0;
+  /**
+   * Keep the background bed going. `level` 0..1 is how close the camera is; `night` 0..1.
+   * Call every frame; it is cheap when nothing needs to change.
+   */
+  ambience(level: number, night: number): void {
+    if (!this.ctx || !this.master) return;
+    const ctx = this.ctx;
+    if (!this.amb) {
+      // Two seconds of brown noise, looped and low-passed: a soft breeze.
+      const n = ctx.sampleRate * 2;
+      const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < n; i++) {
+        last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02;
+        d[i] = last * 3.5;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 520;
+      this.amb = ctx.createGain();
+      this.amb.gain.value = 0;
+      src.connect(f).connect(this.amb).connect(this.master);
+      src.start();
+    }
+    const t = ctx.currentTime;
+    const target = this.muted ? 0 : 0.15 + 0.3 * level;
+    this.amb.gain.setTargetAtTime(target, t, 0.8);
+    if (this.muted || t < this.nextCall) return;
+    this.nextCall = t + 2.5 + Math.random() * 5;
+    if (level < 0.25) return;
+    const v = 0.05 * level;
+    if (night > 0.6) {
+      // Crickets: quick high pulses.
+      for (let i = 0; i < 3; i++) this.tone(4400 + Math.random() * 200, t + i * 0.07, 0.04, v * 0.5);
+    } else if (night < 0.3) {
+      // A bird: a few quick rising chirps.
+      const base = 2400 + Math.random() * 1200;
+      const count = 2 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < count; i++) {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        const at = t + i * 0.13;
+        o.frequency.setValueAtTime(base, at);
+        o.frequency.exponentialRampToValueAtTime(base * 1.35, at + 0.07);
+        g.gain.setValueAtTime(0, at);
+        g.gain.linearRampToValueAtTime(v, at + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + 0.09);
+        o.connect(g).connect(this.master);
+        o.start(at);
+        o.stop(at + 0.12);
+      }
+    }
+  }
+
   gameOver(): void {
     if (!this.ctx) return;
     const at = this.ctx.currentTime + 0.05;

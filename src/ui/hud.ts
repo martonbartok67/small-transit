@@ -143,6 +143,7 @@ const KIND_NAME: Record<VehicleType['kind'], string> = { train: 'train', freight
 const plural = (n: number, s: string) => `${n} ${s}${n === 1 ? '' : s.endsWith('s') ? 'es' : 's'}`;
 
 /** A live value: rendered once with its id, then patched each update without rebuilding the sheet. */
+const REDUCED = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const lv = (id: string, v: Live) => `<b data-live="${id}" class="${v.bad ? 'neg' : ''}">${v.text}</b>`;
 const stat = (label: string, value: string) => `<div class="stat"><small>${label}</small>${value}</div>`;
 const static_ = (text: string, bad = false) => `<b class="${bad ? 'neg' : ''}">${text}</b>`;
@@ -513,6 +514,10 @@ export class Hud {
     }
   }
 
+  private cashShown = 0;
+  private cashTarget = 0;
+  private cashAt = 0;
+
   update(s: HudState, now = performance.now()): void {
     const w = (this.world = s.world);
     const { year, month } = w.date();
@@ -533,7 +538,21 @@ export class Hud {
         </div>
         ${obj.html}`;
     });
-    this.patch(this.top, { cash: { text: money(cash), bad: cash < 0 }, date: { text: `${MONTHS[month]} ${year}` }, ...obj.live });
+    // The balance rolls toward the real figure, and the pill glows when money comes in.
+    const dt = Math.min(0.1, Math.max(0, (now - this.cashAt) / 1000));
+    this.cashAt = now;
+    if (cash - this.cashTarget >= 1000) {
+      const pill = this.top.querySelector<HTMLElement>('.cash');
+      if (pill) {
+        pill.classList.remove('gain');
+        void pill.offsetWidth;
+        pill.classList.add('gain');
+      }
+    }
+    this.cashTarget = cash;
+    const gap = cash - this.cashShown;
+    this.cashShown = REDUCED || Math.abs(gap) < 50 || Math.abs(gap) > 5e6 ? cash : this.cashShown + gap * Math.min(1, dt * 7);
+    this.patch(this.top, { cash: { text: money(this.cashShown), bad: cash < 0 }, date: { text: `${MONTHS[month]} ${year}` }, ...obj.live });
     const fill = this.top.querySelector<HTMLElement>('.objective i');
     if (fill) fill.style.width = obj.fill;
 
@@ -619,7 +638,7 @@ export class Hud {
     const el = this.coachEl;
     // A rounded box around a button, or a circle on the map.
     let pt: { x: number; y: number; w: number; h: number; round: string } | null = null;
-    if (c && this.intros.length === 0 && this.help === null && !this.advOpen && !this.layersOpen) {
+    if (c && s.started && !(this.sheet && c.sel?.startsWith('.bar')) && this.intros.length === 0 && this.help === null && !this.advOpen && !this.layersOpen) {
       if (c.sel) {
         const target = document.querySelector<HTMLElement>(`#hud ${c.sel}`);
         const r = target?.getBoundingClientRect();
@@ -987,7 +1006,7 @@ export class Hud {
           ${stat('Trips last month', static_(round(t.tripsLast)))}
           ${stat('Growth last month', static_(`+${round(t.growthLast)}`))}
         </div>
-        <h3>Population, last ${t.history.length} months</h3>
+        <h3>${t.history.length > 1 ? `Population, last ${t.history.length} months` : 'Population'}</h3>
         ${chart(t.history, { color: THEME.label, count: true })}
         <h3>What makes it grow</h3>
         ${meter('Passenger service', activity)}

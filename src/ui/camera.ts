@@ -4,8 +4,8 @@ import { v, type Vec2 } from '../sim/geom';
 const FOV = 32;
 const TAN = Math.tan(((FOV / 2) * Math.PI) / 180);
 /** Camera pitch above the horizon: steep when zoomed out (a map), lower when zoomed in (a scene). */
-const PITCH_OUT = (64 * Math.PI) / 180;
-const PITCH_IN = (36 * Math.PI) / 180;
+const PITCH_OUT = (60 * Math.PI) / 180;
+const PITCH_IN = (28 * Math.PI) / 180;
 
 /**
  * Player-controlled view. Centre (x, y) in world units, zoom in screen px per world unit at the
