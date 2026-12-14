@@ -13,6 +13,9 @@ import { Editor } from './ui/editor';
 import { Hud, LAYERS, MONTHS } from './ui/hud';
 import { Menus, type SaveMeta } from './ui/menus';
 import { buzz, DIFFICULTY, saveSettings, settings } from './ui/settings';
+import { buildLink, carriesFor, placePos, planLink, suggestFirstLink, suggestNextTown } from './sim/planner';
+import { STEPS } from './sim/progress';
+import type { Vec2 } from './sim/geom';
 
 const STEP = 1 / 60;
 const canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -84,6 +87,10 @@ function frameShot(i: number): void {
 }
 
 let world = demoWorld();
+/** Speed was raised by the opening to reach the first fare sooner. */
+let autoFast = false;
+/** Recent fares, to show the first one in its celebration. */
+let fareWindow: { t: number; amount: number }[] = [];
 let speed = 0;
 let speedBeforeHelp = 1;
 let started = false;
@@ -163,7 +170,67 @@ const editor = new Editor(() => world, cam, {
     buzz(8);
   },
   toast: (m, bad) => hud.toast(m, 2200, bad),
+  linkChanged: () => {
+    // Keep both ends of the line being planned in view.
+    // Wait a frame so the plan card is laid out and the map band above it is known.
+    const plan = editor.plan;
+    if (plan) setTimeout(() => editor.plan === plan && frameView([plan.ends[0].pos, plan.ends[1].pos]), 60);
+    else if (editor.linkA && !world.progress.done) {
+      const [a, b] = suggestFirstLink(world);
+      const other = editor.linkA.kind === 'town' && editor.linkA.id === b ? a : b;
+      if (world.lines.length === 0) frameView([placePos(world, editor.linkA), world.towns[other].center]);
+    }
+  },
 });
+
+// ---------- camera flights ----------
+
+/** A short eased camera move, cancelled by any touch on the map. */
+let flight: { x0: number; y0: number; z0: number; x1: number; y1: number; z1: number; t: number; dur: number } | null = null;
+function flyTo(p: Vec2, zoom = cam.zoom, dur = 0.9): void {
+  if (REDUCED_MOTION) {
+    cam.lookAt(p, zoom);
+    return;
+  }
+  flight = { x0: cam.x, y0: cam.y, z0: cam.zoom, x1: p.x, y1: p.y, z1: zoom, t: 0, dur };
+}
+function stepFlight(dt: number): void {
+  if (!flight) return;
+  const f = flight;
+  f.t = Math.min(f.dur, f.t + dt);
+  const k = 1 - Math.pow(1 - f.t / f.dur, 3);
+  cam.lookAt({ x: f.x0 + (f.x1 - f.x0) * k, y: f.y0 + (f.y1 - f.y0) * k }, Math.exp(Math.log(f.z0) + (Math.log(f.z1) - Math.log(f.z0)) * k));
+  if (f.t >= f.dur) flight = null;
+}
+/** Fly so that all these points fit the map area with a margin. */
+function frameView(points: Vec2[]): void {
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const mid = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
+  const span = Math.max(400, Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)));
+  const vp = cam.viewport;
+  const zoom = Math.max(cam.minZoom, Math.min(0.6, (Math.min(vp.w, vp.h * 0.8) * 0.78) / span));
+  flyTo(mid, zoom);
+}
+
+/** Build the plan on the card: stops, way and first vehicle in one go, with an undo-free check. */
+function buildPlan(): void {
+  const plan = editor.plan;
+  if (!plan) return;
+  const r = buildLink(world, plan);
+  if (typeof r === 'string') {
+    hud.toast(r, 2600, true);
+    return;
+  }
+  audio.build();
+  buzz([10, 40, 20]);
+  const extended = plan.extend !== null;
+  editor.clearLink();
+  editor.tool = 'select';
+  hud.toast(extended ? `${r.name} now runs to ${plan.ends[1].name}.` : `${r.name} is open. Its first ${plan.mode === 'rail' ? (plan.carries === 'pax' ? 'train' : 'freight train') : plan.carries === 'pax' ? 'bus' : 'truck'} is on its way.`, 3200);
+}
+
+let speedBeforeModal = 1;
 
 const hud = new Hud(document.getElementById('hud')!, {
   setSpeed: (s) => (speed = s),
@@ -174,6 +241,13 @@ const hud = new Hud(document.getElementById('hud')!, {
   follow: (id) => (follow = id),
   setTool: (t) => {
     editor.tool = editor.tool === t && t !== 'select' ? 'select' : t;
+    editor.clearLink();
+    hud.openSheet(null);
+    if (editor.tool === 'link' && !world.progress.done) {
+      // Show the towns the opening suggests.
+      const [a, b] = world.lines.length ? (suggestNextTown(world) ?? suggestFirstLink(world)) : suggestFirstLink(world);
+      frameView([world.towns[a].center, world.towns[b].center]);
+    }
     if (editor.tool === 'rail' || editor.tool === 'road') {
       const label = editor.tool === 'rail' ? 'a station' : 'a road stop';
       hud.toast(`Tap the map to build ${label} (${money(CONFIG.stop[editor.tool].price)}). Inside a dashed ring it also serves that industry.`, 3500);
@@ -195,6 +269,34 @@ const hud = new Hud(document.getElementById('hud')!, {
     }
   },
   sheetChanged: (s) => (editor.selectedLine = s?.kind === 'line' ? s.id : -1),
+  plan: (act, arg) => {
+    if (act === 'build') return buildPlan();
+    if (act === 'cancel') {
+      editor.clearLink();
+      editor.tool = 'select';
+      return;
+    }
+    if (act === 'mode') {
+      editor.linkMode = arg === 'road' ? 'road' : 'rail';
+      return editor.replan();
+    }
+    editor.replan(arg === '1');
+  },
+  goalLink: (a, b) => {
+    hud.openSheet(null);
+    editor.tool = 'link';
+    editor.linkA = a;
+    editor.linkMode = null;
+    editor.plan = planLink(world, carriesFor(world, a, b) === 'cargo' ? 'road' : 'rail', a, b);
+    const plan = editor.plan;
+    setTimeout(() => editor.plan === plan && frameView([plan.ends[0].pos, plan.ends[1].pos]), 60);
+  },
+  modal: (open) => {
+    if (open) {
+      speedBeforeModal = speed || speedBeforeModal;
+      speed = 0;
+    } else if (started && !menus.open && !world.over) speed = speedBeforeModal || 1;
+  },
   focus: ({ stop, line, town, industry }) => {
     const l = line !== undefined ? world.lineById(line) : undefined;
     const at =
@@ -229,8 +331,7 @@ const menus = new Menus(document.getElementById('menus')!, MAPS, settings, {
       menus.hide();
       begin(w);
       persist();
-      hud.toast(`${company} is open for business. Build your first station.`, 3500);
-      if (storage.get('st-help-seen') !== '1') hud.openHelp();
+      hud.toast(`${company} is open for business.`, 2600);
     });
   },
   resume: () => {
@@ -296,7 +397,15 @@ function begin(w: World): void {
   editor.cancel();
   editor.tool = 'select';
   hud.openSheet(null);
-  cam.lookAt(v(-900, 0), Math.max(cam.minZoom, cam.viewport.w / 2600));
+  flight = null;
+  if (w.lines.length === 0) {
+    // A new company opens on a close look at the first suggested town.
+    const [a] = suggestFirstLink(w);
+    cam.yaw = 0.35;
+    cam.lookAt(w.towns[a].center, 0.42);
+  } else cam.lookAt(w.stopById(w.lines[0].stops[0])?.pos ?? v(-900, 0), 0.3);
+  autoFast = false;
+  if (renderer instanceof Renderer3D) renderer.morning();
   started = true;
   speed = 1;
   follow = -1;
@@ -317,6 +426,7 @@ const midDist = () => {
 canvas.addEventListener('pointerdown', (e) => {
   if (!started || world.over || hud.helpOpen || menus.open) return;
   audio.unlock();
+  flight = null;
   if (follow >= 0) {
     follow = -1;
     hud.toast('Stopped following');
@@ -445,6 +555,16 @@ function frame(now: number) {
     if (steps === 20) acc = 0;
   }
   if (!started) world.events.length = 0;
+  stepFlight(elapsed);
+  // The opening fast-forwards to the first fare, then drops back to normal speed.
+  if (started && world.progress.current?.key === 'fare' && speed === 1 && !autoFast) {
+    autoFast = true;
+    speed = 2;
+  } else if (autoFast && world.progress.current?.key !== 'fare') {
+    autoFast = false;
+    if (speed === 2) speed = 1;
+  }
+  fareWindow = fareWindow.filter((f) => now - f.t < 1500);
   for (const ev of world.events) {
     if (ev.type === 'warning') {
       hud.toast(ev.text, 5000);
@@ -453,10 +573,23 @@ function frame(now: number) {
       if (Economy.net(world.econ.last) > 0) audio.weekEnd();
       persist();
     } else if (ev.type === 'news') {
+      // During the opening its own celebrations say what went well; good news waits in the News list.
+      if (!world.progress.done && ev.news.tone === 'good') continue;
       hud.toast(ev.news.text, ev.news.tone === 'info' ? 3000 : 4000, ev.news.tone === 'bad');
     } else if (ev.type === 'deliver') {
       const st = world.stopById(ev.stop);
       if (st && renderer instanceof Renderer3D) renderer.pop(`s${st.id}`, st.pos, ev.amount);
+      fareWindow.push({ t: now, amount: ev.amount });
+      if (ev.amount >= 500) audio.coin();
+    } else if (ev.type === 'step') {
+      const s = STEPS[ev.step];
+      const fare = fareWindow.reduce((n, f) => n + f.amount, 0);
+      const amount = s.key === 'fare' ? fare : ev.reward;
+      hud.celebrate(s.cheer, amount, ev.step + 1 < STEPS.length ? `Step ${ev.step + 1} of ${STEPS.length} done` : 'Opening complete');
+      audio.fanfare();
+      buzz([20, 40, 20, 40, 60]);
+    } else if (ev.type === 'unlock') {
+      hud.intro(ev.feature);
     } else if (ev.type === 'contract') {
       const c = world.desk.list.find((x) => x.id === ev.contract);
       const at = c ? (c.industry >= 0 ? world.industries[c.industry].pos : world.towns[c.town].center) : null;
@@ -484,7 +617,7 @@ function frame(now: number) {
     }
   }
   world.events.length = 0;
-  hud.update({ world, speed, tool: editor.tool, layer, started }, now);
+  hud.update({ world, speed, tool: editor.tool, layer, started, linkA: editor.linkA, plan: editor.plan, toScreen: (p) => cam.toScreen(p) }, now);
   if (follow >= 0) {
     const v = world.vehicles.find((x) => x.id === follow);
     if (v) cam.lookAt(vehiclePose(v).p);

@@ -8,6 +8,8 @@ import { dist } from '../sim/geom';
 import type { Camera } from '../ui/camera';
 import { lineHandles, type Editor } from '../ui/editor';
 import type { HeightField } from './height';
+import { placePos, type Place } from '../sim/planner';
+import { townRadius } from '../sim/towns';
 
 /**
  * Everything drawn flat over the 3D scene, in screen space so it stays crisp and readable
@@ -100,6 +102,7 @@ export class Overlay {
       this.preview(world, editor);
     }
     this.ghost(world, editor);
+    if (editor.tool === 'link') this.link(world, editor, now);
     this.stopMarkers(world, now);
     this.breakdowns(world, now);
     if (labels) this.labels(world);
@@ -346,6 +349,75 @@ export class Overlay {
         sub = parts.length ? parts.join(' · ') : 'Reaches nobody here';
       }
       this.tag(g.ok ? `${g.mode === 'rail' ? 'Station' : 'Stop'} ${price}` : g.reason ?? '', at.x + 22, at.y - 34, g.ok ? 'rgba(20,25,28,0.92)' : THEME.bad, sub);
+    }
+  }
+
+  /** Two-tap builder: what can be tapped, the first place picked, and the planned line. */
+  private link(world: World, editor: Editor, now: number): void {
+    const ctx = this.ctx;
+    const pulse = 0.5 + 0.5 * Math.sin(now / 260);
+    const radius = (p: Place) => (p.kind === 'town' ? townRadius(world.towns[p.id].pop) * 0.75 : p.kind === 'industry' ? 150 : 50);
+    const plan = editor.plan;
+    if (!plan) {
+      // Soft rings on every town while nothing is picked, so it is clear what to tap.
+      ctx.setLineDash([6, 8]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      for (const t of world.towns) {
+        if (editor.linkA?.kind === 'town' && editor.linkA.id === t.id) continue;
+        this.ring(t.center, townRadius(t.pop) * 0.75);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    const a = editor.linkA ?? plan?.a;
+    if (a) {
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = THEME.label;
+      ctx.fillStyle = `rgba(242,164,58,${0.18 + 0.12 * pulse})`;
+      this.ring(placePos(world, a), radius(a) * (1 + 0.04 * pulse));
+      ctx.fill();
+      ctx.stroke();
+    }
+    if (!plan) return;
+    ctx.lineWidth = 4;
+    ctx.fillStyle = 'rgba(242,164,58,0.22)';
+    this.ring(placePos(world, plan.b), radius(plan.b));
+    ctx.fill();
+    ctx.stroke();
+    if (plan.path.length < 2) return;
+    const ok = plan.ok;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = 'rgba(14,19,23,0.55)';
+    ctx.beginPath();
+    this.path(plan.path, 3);
+    ctx.stroke();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = ok ? '#f2a43a' : THEME.bad;
+    ctx.beginPath();
+    this.path(plan.path, 3);
+    ctx.stroke();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.setLineDash([8, 10]);
+    ctx.lineDashOffset = -now / 40;
+    ctx.beginPath();
+    this.path(plan.path, 3);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+    for (const e of plan.ends) {
+      const s = this.shows(e.pos, this.hf().deck(e.pos.x, e.pos.y) + 3, 30);
+      if (!s) continue;
+      ctx.fillStyle = e.stop === null ? '#f2a43a' : '#fff';
+      ctx.strokeStyle = 'rgba(14,19,23,0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     }
   }
 

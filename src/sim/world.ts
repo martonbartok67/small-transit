@@ -5,6 +5,7 @@ import { Rng } from './rng';
 import { ahead, departDir, Router } from './router';
 import { Terrain, type WayMask } from './terrain';
 import { ContractDesk } from './contracts';
+import { Progress } from './progress';
 import { assignCatchment, blockAlong, buildTowns, growTown, isDry, lotKey, refreshPopulations, townRadius, type Lots } from './towns';
 import type { Carries, District, Freight, Group, House, Industry, Line, MapDef, Mode, News, Segment, SimEvent, Stop, Town, Vehicle, VehicleType } from './types';
 import { dock, loadOf, resyncVehicles, segPath, updateVehicle } from './vehicles';
@@ -12,7 +13,7 @@ import { dock, loadOf, resyncVehicles, segPath, updateVehicle } from './vehicles
 export const LINE_SPACING: Record<Mode, number> = { rail: 9, road: 7 };
 export const LINE_COLORS = 8;
 /** Bump when the save layout changes; older saves are then ignored. */
-export const SAVE_VERSION = 5;
+export const SAVE_VERSION = 6;
 
 /** Seconds between passenger spawning, cargo production and patience updates. */
 const TICK = 0.5;
@@ -82,6 +83,8 @@ export class World {
   cycle: { kind: 'boom' | 'slump'; factor: number; until: number } | null = null;
   /** Breakdowns and the business cycle draw from their own stream, apart from town growth. */
   luck: Rng;
+  /** The guided opening, and which systems have switched on. */
+  progress = new Progress();
   /** Increments whenever houses or stops change, so catchment-derived caches refresh. */
   catchVersion = 0;
   readonly router: Router;
@@ -141,7 +144,24 @@ export class World {
     this.router = new Router(this);
     this.desk = new ContractDesk(seed);
     this.luck = new Rng((seed * 2654435761 + 97) >>> 0);
-    this.desk.fill(this);
+  }
+
+  /** Skip the guided opening and switch every system on at once. */
+  skipOpening(): void {
+    this.progress.finishAll();
+    this.desk.open(this);
+  }
+
+  /** Towns with at least one stop on a line. */
+  servedTowns(): Set<number> {
+    const served = new Set<number>();
+    for (const l of this.lines) {
+      for (const id of l.stops) {
+        const t = this.stopById(id)?.town ?? -1;
+        if (t >= 0) served.add(t);
+      }
+    }
+    return served;
   }
 
   // ---------- lookups ----------
@@ -207,6 +227,7 @@ export class World {
       this.decay(TICK);
       this.rateStops(TICK);
       this.wear(TICK);
+      this.progress.check(this);
     }
     for (const v of this.vehicles.slice()) updateVehicle(this, v, dt);
     this.chargeRunningCosts(dt);
@@ -279,6 +300,7 @@ export class World {
       push(t.history, t.pop, 36);
       if (Math.floor(t.pop / 1000) > Math.floor(before[t.id] / 1000)) this.say(`${t.name} passes ${(Math.floor(t.pop / 1000) * 1000).toLocaleString('en-US')} people.`, 'good');
     }
+    this.progress.closeMonth(this);
     this.desk.closeMonth(this);
     this.turnCycle();
     const bankrupt = this.econ.closeMonth();
@@ -352,6 +374,16 @@ export class World {
     return c;
   }
 
+  /** A stop that just joined its first line opens with a crowd already waiting: half a month of demand. */
+  private prime(s: Stop): void {
+    if (s.residents === 0) return;
+    this.router.refresh();
+    const dem = this.demandAt(s);
+    if (dem.share === 0 || dem.total === 0) return;
+    const amount = s.residents * CONFIG.tripRate * dem.share * this.econ.demand(s.mode) * this.drawOf(s) * this.mood() * CONFIG.primeMonths;
+    for (const d of dem.dests) this.queue(s, 'pax', d.stop, (amount * d.w) / dem.total);
+  }
+
   private spawnPassengers(dt: number): void {
     for (const s of this.stops) {
       if (s.residents === 0) continue;
@@ -404,6 +436,7 @@ export class World {
 
   /** How strongly a stop draws travellers and cargo: base + gain × rating (1 at a rating of 75%). */
   drawOf(s: Stop): number {
+    if (!this.progress.has('ratings')) return 1;
     return CONFIG.rating.base + CONFIG.rating.gain * s.rating;
   }
 
@@ -425,6 +458,7 @@ export class World {
   }
 
   private rateStops(dt: number): void {
+    if (!this.progress.has('ratings')) return;
     const k = 1 - Math.exp(-dt / (CONFIG.rating.easeMonths * CONFIG.monthSeconds));
     for (const s of this.stops) {
       if (!this.linesAt(s.id).length) continue;
@@ -441,6 +475,7 @@ export class World {
 
   /** Breakdowns rise with age; a broken vehicle stands where it is for a while. */
   private wear(dt: number): void {
+    if (!this.progress.has('breakdowns')) return;
     const b = CONFIG.breakdown;
     for (const v of this.vehicles) {
       if (v.broken > 0 || v.state !== 'moving' || v.line < 0) continue;
@@ -461,7 +496,7 @@ export class World {
       this.cycle = null;
       return;
     }
-    if (this.cycle || this.monthIndex < 12 || this.luck.next() >= c.chance) return;
+    if (this.cycle || this.monthIndex < 12 || !this.progress.has('cycle') || this.luck.next() >= c.chance) return;
     const boom = this.luck.next() < 0.5;
     const months = c.minMonths + Math.floor(this.luck.next() * (c.maxMonths - c.minMonths + 1));
     this.cycle = { kind: boom ? 'boom' : 'slump', factor: boom ? c.boom : c.slump, until: this.monthIndex + months };
@@ -667,13 +702,32 @@ export class World {
 
   private previewCache: { key: string; value: { residents: number; fresh: number; industries: Industry[] } } | null = null;
 
-  canPlaceStop(mode: Mode, at: Vec2): string | null {
-    const pos = this.stopSpot(mode, at);
+  /** Why a stop cannot stand at this (already snapped) spot, leaving cash aside; null when it can. */
+  siteProblem(mode: Mode, pos: Vec2): string | null {
     if (!isDry(this.map, pos, 20)) return 'Too close to water or the map edge';
     const spacing = CONFIG.stop[mode].minSpacing;
     for (const s of this.stops) {
       if (dist(s.pos, pos) < (s.mode === mode ? spacing : 40)) return 'Too close to another stop';
     }
+    return null;
+  }
+
+  /** Cheapest new route between two points, and what building it would cost (as for a line between stops there). */
+  routeBetween(mode: Mode, a: Vec2, b: Vec2): { path: Vec2[]; cost: number } {
+    const path = this.terrain.route(mode, a, b, this.inTown, this.mask);
+    return { path, cost: this.terrain.pathCost(mode, path, this.inTown, this.mask) };
+  }
+
+  /** Cost of the way between two existing stops: 0 when it is already built. */
+  wayCost(mode: Mode, a: number, b: number): { path: Vec2[]; cost: number } {
+    const hit = this.basePath(mode, a, b);
+    return this.ways.has(this.wayKey(mode, a, b)) ? { path: hit.path, cost: 0 } : hit;
+  }
+
+  canPlaceStop(mode: Mode, at: Vec2): string | null {
+    const pos = this.stopSpot(mode, at);
+    const why = this.siteProblem(mode, pos);
+    if (why) return why;
     if (this.econ.cash < CONFIG.stop[mode].price) return `Need ${money(CONFIG.stop[mode].price)}`;
     return null;
   }
@@ -938,6 +992,7 @@ export class World {
     const line = this.lineById(lineId)!;
     const type = this.modelFor(line, what) as VehicleType;
     const carries = type.carries;
+    const first = carries === 'pax' && this.vehiclesOn(lineId, 'pax').length === 0;
     this.econ.spend('vehicles', type.price);
     // Spread vehicles along the line instead of stacking them at the first stop.
     const k = this.vehiclesOn(lineId, carries).length;
@@ -976,6 +1031,11 @@ export class World {
     dock(v, st);
     this.vehicles.push(v);
     this.router.invalidate();
+    // The first passenger vehicle opens stops that have never had service: people are already waiting.
+    if (first) for (const id of line.stops) {
+      const s = this.stopById(id)!;
+      if (s.lastSpeed === 0 && this.waitingTotal(s) === 0) this.prime(s);
+    }
     return v;
   }
 
@@ -1091,6 +1151,7 @@ export class World {
       vehicles: this.vehicles.map((v) => ({ ...v, type: v.type.key })),
       ways: [...this.ways.values()],
       desk: this.desk.save(),
+      progress: this.progress.save(),
     });
   }
 
@@ -1128,6 +1189,7 @@ export class World {
       if (w.vehicles.some((v) => !v.type)) return null;
       w.ways = new Map((d.ways as Way[]).map((x) => [x.key, x]));
       w.desk.load(d.desk);
+      w.progress.load(d.progress);
       for (const way of w.ways.values()) blockAlong(w.lots, way.path, wayClearance(way));
       w.refreshMask();
       for (const st of w.stops) if (st.mode === 'rail') blockAlong(w.lots, [st.pos, st.pos], STATION_CLEARANCE);
@@ -1233,6 +1295,10 @@ function upgrade(d: any, fresh: World): any | null {
       cycle: null,
       luck: fresh.luck.state,
     };
+  }
+  if (d.v === 5) {
+    // Version 6 adds the guided opening: a company saved before it has everything switched on.
+    d = { ...d, v: 6, desk: { opened: true, ...d.desk }, progress: { step: 5, unlocked: ['contracts', 'ratings', 'breakdowns', 'cycle'] } };
   }
   return d.v === SAVE_VERSION ? d : null;
 }

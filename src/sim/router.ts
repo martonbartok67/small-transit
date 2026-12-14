@@ -85,6 +85,11 @@ export class Router {
     this.dirty = true;
   }
 
+  /** Rebuild the graph now if it changed, so `version` is current. */
+  refresh(): void {
+    this.ensure();
+  }
+
   /** Expected seconds from stop `from` to stop `to`; Infinity when unreachable. */
   cost(k: Carries, from: number, to: number): number {
     if (from === to) return 0;

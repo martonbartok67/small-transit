@@ -249,4 +249,6 @@ export type SimEvent =
   | { type: 'bankrupt' }
   | { type: 'contract'; contract: number; ok: boolean; amount: number }
   | { type: 'rank'; rank: number }
-  | { type: 'breakdown'; vehicle: number };
+  | { type: 'breakdown'; vehicle: number }
+  | { type: 'step'; step: number; reward: number }
+  | { type: 'unlock'; feature: import('./progress').Feature };
