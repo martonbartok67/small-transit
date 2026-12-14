@@ -61,6 +61,28 @@ export const CONFIG = {
   sellRefund: 0.7,
   /** Older vehicles cost more to run and are worth less. */
   aging: { costPerYear: 0.03, valueLossPerYear: 0.04, minValue: 0.15 },
+  /**
+   * Stop rating (0 to 1): how well a stop is served. It eases toward a target built from how long
+   * since a vehicle called, how crowded it is, and the age and top speed of the last vehicle.
+   * Passengers who turn up, and the share of an industry's output handed to you, scale by base + gain × rating.
+   */
+  rating: {
+    start: 0.6,
+    easeMonths: 0.5,
+    base: 0.4,
+    gain: 0.8,
+    /** Months since the last call: full marks up to `fresh`, none from `stale`. */
+    fresh: 0.15,
+    stale: 1.5,
+    weights: { service: 0.45, room: 0.25, age: 0.15, speed: 0.15 },
+    /** Vehicles this old count as worn out; this fast counts as top speed. */
+    oldYears: 15,
+    topSpeed: { rail: 250, road: 110 },
+  },
+  /** Breakdowns a year, new and per year of age; each stops the vehicle where it is. */
+  breakdown: { perYear: 0.25, perYearOfAge: 0.3, seconds: 6 },
+  /** Booms and recessions: a chance each month (after the first year) of a spell that scales demand and output. */
+  cycle: { chance: 0.035, boom: 1.25, slump: 0.72, minMonths: 6, maxMonths: 14 },
   /** With full load on, a vehicle waits at the first stop until full, but never longer than this. */
   fullLoadMaxMonths: 1,
 };

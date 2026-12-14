@@ -13,19 +13,27 @@ npm run build    # static build in dist/
 
 ## How to play
 
-- **Station / Road stop tools:** tap the map to build. A stop inside the dashed ring around an industry ships and receives its cargo.
+- **Title screen:** a flyover of a running valley. **New company** picks a name, a region (Greater Valley: 10 towns; Classic Valley: 6 towns) and a difficulty (Relaxed $3M, Standard $1.5M, Tycoon $800k starting capital). **Settings** (also in the in-game Menu) toggle sound, vibration and town traffic and set graphics to Auto, High or Saver.
+
+- **Station / Road stop tools:** tap the map to build. While you hold, the stop's catchment lights up the houses it would reach (bright for people with no stop yet) and its tag counts them and names any industries in reach. A stop inside the dashed ring around an industry ships and receives its cargo.
+- Every delivery floats its earnings ("+$8k") up from the stop; a finished contract floats its reward from its town or industry.
 - **Select:** drag from a stop to another stop of the same kind to build a line. Track and roads follow the land: rivers need bridges, hills cost more, and new track through a town clears the houses in its way. Country roads and town streets already exist, so road lines along them are almost free.
 - Drag a line's end bar to extend it, or back to its first stop to make a loop. Drag the middle of a line over a stop to add it, or over its own stop to remove it.
 - Tap a line to buy or sell vehicles: trains and buses carry passengers, freight trains and trucks carry cargo. Tap a stop, an industry, a town or a vehicle for details; Follow keeps the camera on a vehicle.
 - **Vehicle models** unlock by year (13 models, 1950 to 1990): newer ones are faster and bigger but dearer. Vehicles cost more to run as they age; **Renew** on a line replaces old or outdated ones with the newest model. **Full load** makes vehicles wait at the first stop until full.
+- **Stop ratings:** every served stop has a rating (shown on its label and sheet) that eases toward a target set by how recently a vehicle called (45%), how much room is left (25%), and the age (15%) and top speed (15%) of the last vehicle. Passengers turning up scale by 0.4 + 0.8 × rating, and a stop gets that share of an industry's output (all of it from 75%). The stop sheet shows each factor, weakest first.
+- **Breakdowns:** vehicles break down about 0.25 times a year when new, plus 0.3 a year for every year of age, and stand still for a few seconds (a warning sign marks them). Renewing resets the count.
+- **Business cycle:** after the first year, each month has a 3.5% chance of a boom (+25% travel and industry output) or a recession (−28%) lasting 6 to 14 months. News announces both; Finance shows the current state.
 - **Freight:** farms grow grain for the food plant, forests send logs to the sawmill and the oil well feeds the refinery; the factories turn what arrives into food, goods and fuel for towns. Primary industries produce more when most of their output is shipped.
 - **Towns** are laid out in street blocks with a downtown, grow with good passenger service and steady food, goods and fuel, and level off at about four times their starting size. Road stops in town sit on the streets, and bus routes follow them.
-- **Menu:** Finance (overview with charts, a statement by month and year, loans and ticket prices), Lines, Vehicles, Towns, Industries and News. The **layers** button switches the map between line colours, plain, coverage (which houses reach a stop) and cargo flows.
+- **Contracts:** the target pill under the cash shows your most urgent contract, or the offers waiting. Up to three offers at a time (raw cargo to a factory, food, goods or fuel for a town, passengers to a town, or a new rail or bus link between two towns); a new one arrives each month and offers lapse after four months. Accept up to three: the reward is paid the moment you finish, and missing the deadline costs 10% of it. **Career goals** (first line, towns served, passengers, cargo, company value, contracts) raise your rank from Newcomer to Transport empire.
+- **Menu:** Contracts, Finance (overview with charts, a statement by month and year, loans and ticket prices), Lines, Vehicles, Towns, Industries and News. The **layers** button switches the map between line colours, plain, coverage (which houses reach a stop), cargo flows and **demand** (amber arcs from each stop to where its waiting passengers want to go, as thick as the crowd, and dashed arcs between the unlinked towns with the most potential).
 - Passengers and cargo walk or are carried across between stops less than 160 units apart, so a bus stop next to a station feeds the trains.
 - **Finance:** borrow up to $3M at 5% a year. Three month-ends in a row with negative cash means bankruptcy.
 - **Ticket prices** (in Finance) are set per mode from 50% to 200%. Dearer tickets earn more per rider but fewer people travel (demand × price^-1.5).
 - The game saves every month-end and when you leave the app; the title screen offers **Continue**.
-- Drag empty ground to move the map; pinch or scroll to zoom. Space pauses; 1, 2 and 3 set the speed.
+- Drag empty ground to move the map; pinch or scroll to zoom; twist two fingers (or Q and E) to turn the view. Space pauses; 1, 2 and 3 set the speed.
+- The map is a lit 3D landscape (Three.js) with shadows, a day and night cycle, smoke and lit windows. Quality steps down by itself on slow devices; without WebGL the game falls back to the original 2D map.
 
 ## Architecture
 
@@ -38,9 +46,10 @@ src/sim/          deterministic simulation, no DOM
   towns.ts        compact towns on a lot grid (street frontage first, downtown), catchment, logistic growth
   economy.ts      cash, loan, monthly and yearly ledgers, history, ticket prices, bankruptcy
   config.ts       every balance number and the vehicle model catalogue
-  maps/valley.ts  the map: rivers, hills, forests, country roads, towns, industries
-src/render/       Canvas renderer (patterned terrain, cached roofs when zoomed out)
-src/ui/           camera, gesture editor, DOM HUD: sheets with a back stack that patch live numbers in place, so they scroll while the game runs
+  maps/           the maps (greater.ts, valley.ts): rivers, hills, forests, country roads, towns, industries
+src/render3d/     3D renderer: height field, procedural textures, instanced towns, trees and vehicles, screen-space overlay
+src/render/       original Canvas 2D renderer (fallback) and the shared colour theme
+src/ui/           camera, gesture editor, menus (title, new company, settings, bankruptcy), settings storage, DOM HUD: sheets with a back stack that patch live numbers in place, so they scroll while the game runs
 tests/            unit tests and two bots (sensible, reckless) used for tuning
 ```
 

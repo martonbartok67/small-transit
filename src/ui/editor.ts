@@ -4,6 +4,7 @@ import type { Industry, Line, Mode, Stop, Town, Vehicle } from '../sim/types';
 import { vehiclePose } from '../sim/vehicles';
 import type { World } from '../sim/world';
 import type { Camera } from './camera';
+import { buzz } from './settings';
 
 export type Tool = 'select' | 'rail' | 'road' | 'bulldoze';
 
@@ -33,7 +34,7 @@ export interface EditorEvents {
   tapTown(t: Town): void;
   tapEmpty(): void;
   lineCreated(l: Line): void;
-  toast(msg: string): void;
+  toast(msg: string, bad?: boolean): void;
 }
 
 const DRAG_PX = 10;
@@ -60,6 +61,8 @@ export class Editor {
   cursor: Vec2 = v(0, 0);
   touch = false;
   selectedLine = -1;
+  /** A mouse is over the map with no button pressed (desktop), so the build ghost follows it. */
+  hovering = false;
   private lastHover: number | null = null;
 
   constructor(
@@ -70,6 +73,34 @@ export class Editor {
 
   setPointer(type: string): void {
     this.touch = type === 'touch';
+  }
+
+  /** Mouse moved over the map without a button pressed. */
+  hover(sx: number, sy: number): void {
+    this.cursor = this.cam.toWorld(sx, sy);
+    this.hovering = true;
+  }
+
+  leave(): void {
+    this.hovering = false;
+  }
+
+  /** The stop a line being drawn has snapped to, for the highlight. */
+  get snapped(): number | null {
+    return this.editing ? this.lastHover : null;
+  }
+
+  /**
+   * Where a stop would be built with the current tool: shown under the finger while pressing,
+   * or under the mouse while hovering. Already snapped to track, street or road.
+   */
+  ghost(): { mode: Mode; pos: Vec2; ok: boolean; reason: string | null } | null {
+    if (this.tool !== 'rail' && this.tool !== 'road') return null;
+    const pressing = this.drag?.kind === 'press';
+    if (!pressing && !(this.hovering && !this.touch)) return null;
+    const w = this.world();
+    const reason = w.canPlaceStop(this.tool, this.cursor);
+    return { mode: this.tool, pos: w.stopSpot(this.tool, this.cursor), ok: !reason, reason };
   }
 
   get active(): boolean {
@@ -164,7 +195,7 @@ export class Editor {
     const d = this.drag;
     if (!d) return;
     if (d.kind === 'pan') {
-      this.cam.panBy(sx - d.last.x, sy - d.last.y);
+      this.cam.panBy(sx - d.last.x, sy - d.last.y, sx, sy);
       d.last = v(sx, sy);
       return;
     }
@@ -188,7 +219,7 @@ export class Editor {
         this.selectedLine = d.line.id;
       } else {
         this.drag = { kind: 'pan', last: v(sx, sy) };
-        this.cam.panBy(sx - d.start.x, sy - d.start.y);
+        this.cam.panBy(sx - d.start.x, sy - d.start.y, sx, sy);
         return;
       }
     }
@@ -198,6 +229,8 @@ export class Editor {
     if (hover === this.lastHover) return;
     this.lastHover = hover;
     if (hover === null) return;
+    // A small tick each time the line clicks onto a stop.
+    buzz(6);
     if (e.kind === 'segment') this.enterSegment(e, hover);
     else if (e.kind === 'new' || e.kind === 'extend') this.enterEnd(e, hover);
   }
@@ -245,7 +278,7 @@ export class Editor {
     this.lastHover = null;
     if (!d) return;
     const result = (r: Line | string, created = false) => {
-      if (typeof r === 'string') this.ev.toast(r);
+      if (typeof r === 'string') this.ev.toast(r, true);
       else if (created) this.ev.lineCreated(r);
     };
     switch (d.kind) {
@@ -274,7 +307,8 @@ export class Editor {
     const w = this.world();
     if (this.tool === 'rail' || this.tool === 'road') {
       const r = w.placeStop(this.tool, this.cursor);
-      if (typeof r === 'string') this.ev.toast(r);
+      if (typeof r === 'string') this.ev.toast(r, true);
+      else buzz(12);
       return;
     }
     if (this.tool === 'bulldoze') {

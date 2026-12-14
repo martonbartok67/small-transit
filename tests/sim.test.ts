@@ -437,3 +437,134 @@ describe('saving', () => {
     expect(World.load(VALLEY, JSON.stringify({ v: 1, map: 'Valley' }))).toBeNull();
   });
 });
+
+describe('greater valley', () => {
+  it('lays out every town and industry on dry land, and still rewards a sensible network', async () => {
+    const { GREATER } = await import('../src/sim/maps/greater');
+    const { isDry } = await import('../src/sim/towns');
+    for (const t of GREATER.towns) expect(isDry(GREATER, t.center, 60)).toBe(true);
+    for (const i of GREATER.industries) expect(isDry(GREATER, i.pos, 60)).toBe(true);
+    const w = new World(GREATER, 4);
+    expect(w.towns.length).toBe(10);
+    for (const t of w.towns) expect(t.pop).toBeGreaterThan(t.basePop * 0.8);
+    runMonths(w, 60, sensible);
+    expect(w.over).toBeNull();
+    expect(w.companyValue()).toBeGreaterThan(CONFIG.startCash * 1.2);
+    const bad = new World(GREATER, 4);
+    runMonths(bad, 60, reckless);
+    expect(bad.over).not.toBeNull();
+  }, 120_000);
+});
+
+describe('difficulty', () => {
+  it('a sensible player survives the tycoon start of $800k', async () => {
+    const { GREATER } = await import('../src/sim/maps/greater');
+    const { DIFFICULTY } = await import('../src/ui/settings');
+    const w = new World(GREATER, 1);
+    w.econ.cash = DIFFICULTY.tycoon.cash;
+    runMonths(w, 60, sensible);
+    expect(w.over).toBeNull();
+    expect(w.companyValue()).toBeGreaterThan(DIFFICULTY.tycoon.cash);
+  }, 120_000);
+});
+
+describe('contracts and goals', () => {
+  it('offers contracts from the start, the same for the same seed, without touching the rest of the sim', () => {
+    const a = new World(VALLEY, 3);
+    const b = new World(VALLEY, 3);
+    expect(a.desk.offers.length).toBe(3);
+    expect(a.desk.offers.map((c) => c.title)).toEqual(b.desk.offers.map((c) => c.title));
+    for (const c of a.desk.offers) {
+      expect(c.reward).toBeGreaterThan(0);
+      expect(c.penalty).toBeLessThan(c.reward);
+    }
+  });
+
+  it('pays a link contract as soon as a line joins the two towns', () => {
+    const w = new World(VALLEY, 3);
+    w.desk.list = [];
+    w.desk.list.push({ id: 99, kind: 'link', title: 'Rail link', detail: '', what: null, mode: 'rail', town: 0, town2: 3, industry: -1, amount: 1, progress: 0, reward: 200_000, penalty: 20_000, months: 12, state: 'offer', until: 4 });
+    expect(w.desk.accept(w, 99)).toBeNull();
+    const a = must(w.placeStop('rail', w.towns[0].center));
+    const b = must(w.placeStop('rail', w.towns[3].center));
+    const line = must(w.commitLine(null, 'rail', [a.id, b.id], false));
+    expect(line).toBeTruthy();
+    expect(w.desk.list[0].state).toBe('done');
+    expect(w.econ.month.contracts).toBe(200_000);
+    expect(w.desk.goalsDone).toContain('line');
+  });
+
+  it('counts deliveries, and charges the penalty when a deadline is missed', () => {
+    const w = new World(VALLEY, 4);
+    runMonths(w, 4, sensible);
+    const t = w.towns.reduce((x, y) => (y.tripsLast > x.tripsLast ? y : x));
+    w.desk.list = [
+      { id: 1, kind: 'pax', title: 'Passengers', detail: '', what: 'pax', mode: null, town: t.id, town2: -1, industry: -1, amount: 1e9, progress: 0, reward: 100_000, penalty: 10_000, months: 2, state: 'offer', until: 99 },
+    ];
+    expect(w.desk.accept(w, 1)).toBeNull();
+    runMonths(w, 3, sensible);
+    const c = w.desk.list.find((x) => x.id === 1)!;
+    expect(c.progress).toBeGreaterThan(0);
+    expect(c.state).toBe('failed');
+    expect(w.desk.failed).toBe(1);
+    expect(w.desk.offers.length).toBeGreaterThan(0);
+  });
+
+  it('keeps the contract board through a save', () => {
+    const w = new World(VALLEY, 5);
+    w.desk.accept(w, w.desk.offers[0].id);
+    runMonths(w, 2, sensible);
+    const json = w.save();
+    const back = must(World.load(VALLEY, json) ?? 'unreadable save');
+    expect(back.desk.list).toEqual(w.desk.list);
+    expect(back.save()).toBe(json);
+  });
+});
+
+
+describe('stop ratings, breakdowns and the business cycle', () => {
+  it('rates a served stop above a neglected one, and a better rating draws more passengers', () => {
+    const w = new World(VALLEY, 6);
+    const a = must(w.placeStop('road', w.towns[0].center));
+    const b = must(w.placeStop('road', w.towns[3].center));
+    const line = must(w.commitLine(null, 'road', [a.id, b.id], false));
+    for (let i = 0; i < 4; i++) must(w.addVehicle(line.id, 'pax'));
+    runMonths(w, 4);
+    const served = a.rating;
+    expect(served).toBeGreaterThan(0.6);
+    while (w.sellVehicle(line.id, 'pax'));
+    runMonths(w, 3);
+    expect(a.rating).toBeLessThan(served - 0.2);
+    expect(w.drawOf(a)).toBeLessThan(1);
+    const p = w.ratingParts(a);
+    expect(p.service).toBe(0);
+  });
+
+  it('breaks old vehicles down more often than new ones', () => {
+    const count = (ageYears: number) => {
+      const w = new World(VALLEY, 8);
+      const a = must(w.placeStop('road', w.towns[0].center));
+      const b = must(w.placeStop('road', w.towns[3].center));
+      const line = must(w.commitLine(null, 'road', [a.id, b.id], false));
+      for (let i = 0; i < 6; i++) must(w.addVehicle(line.id, 'pax'));
+      for (const v of w.vehicles) v.bornAt = -ageYears * 12 * CONFIG.monthSeconds;
+      runMonths(w, 24);
+      return w.vehicles.reduce((n, v) => n + v.breakdowns, 0);
+    };
+    expect(count(20)).toBeGreaterThan(count(0) * 2);
+  });
+
+  it('brings booms and recessions after the first year, and keeps them through a save', () => {
+    const w = new World(VALLEY, 2);
+    let seen = false;
+    for (let m = 0; m < 120 && !seen; m++) {
+      runMonths(w, 1);
+      if (w.month < 12) expect(w.cycle).toBeNull();
+      seen = w.cycle !== null;
+    }
+    expect(seen).toBe(true);
+    expect(w.mood()).not.toBe(1);
+    const back = must(World.load(VALLEY, w.save()) ?? 'unreadable save');
+    expect(back.cycle).toEqual(w.cycle);
+  });
+});

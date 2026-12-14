@@ -17,6 +17,12 @@ export function vehiclePose(t: Vehicle, back = 0): { p: Vec2; t: Vec2 } {
 
 export function updateVehicle(w: World, t: Vehicle, dt: number): void {
   if (t.state === 'dwelling') return updateDwell(w, t, dt);
+  if (t.broken > 0) {
+    // Broken down: stands still until repaired, then pulls away again.
+    t.broken = Math.max(0, t.broken - dt);
+    t.speed = 0;
+    return;
+  }
   const cfg = t.type;
   const remaining = t.pathLen - t.d;
   const brake = (t.speed * t.speed) / (2 * cfg.decel);
@@ -97,6 +103,7 @@ function arrive(w: World, t: Vehicle, overshoot: number): void {
 
 /** Unload and load at a stop; the dwell grows with the number of people or cargo moved. */
 function exchange(w: World, t: Vehicle, line: Line, st: Stop): void {
+  w.called(st, t);
   const moved = w.unload(t, st, (g) => g.alight === st.id) + w.board(t, line, st, t.dir);
   t.dwell = t.type.minDwell + moved * t.type.dwellPerUnit;
 }

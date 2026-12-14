@@ -1,6 +1,7 @@
 import { CARGO_LABEL, CONFIG, INDUSTRY, modelsFor, TOWN_CARGO } from '../sim/config';
 import { Economy } from '../sim/economy';
-import type { Carries, Freight, Ledger, Line, Mode, Vehicle, VehicleType } from '../sim/types';
+import { MAX_ACTIVE, RANKS, type Contract } from '../sim/contracts';
+import type { Carries, Freight, Ledger, Line, Mode, Stop, Vehicle, VehicleType } from '../sim/types';
 import { loadOf } from '../sim/vehicles';
 import { money, type World } from '../sim/world';
 import { THEME, type Layer } from '../render/renderer';
@@ -21,6 +22,7 @@ const ICON = {
   bulldoze: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg>',
   lines: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
   menu: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>',
+  target: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="0.8" fill="currentColor"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
 };
 
@@ -36,6 +38,7 @@ export const LAYERS: { layer: Layer; label: string; hint: string }[] = [
   { layer: 'plain', label: 'Plain', hint: 'Just the landscape and vehicles' },
   { layer: 'coverage', label: 'Coverage', hint: 'Which houses reach a stop' },
   { layer: 'cargo', label: 'Cargo', hint: 'Where each industry ships' },
+  { layer: 'demand', label: 'Demand', hint: 'Where passengers are waiting to go, and towns worth linking' },
 ];
 
 export type FinanceTab = 'overview' | 'statement' | 'loans';
@@ -53,12 +56,13 @@ export type Sheet =
   | { kind: 'industries' }
   | { kind: 'industry'; id: number }
   | { kind: 'finance'; tab: FinanceTab }
-  | { kind: 'news' };
+  | { kind: 'news' }
+  | { kind: 'contracts' };
 
 const HELP: { title: string; text: string }[] = [
   {
     title: 'Your transport company',
-    text: 'Six towns need passenger service, and farms, forests and an oil well need their cargo moved. Build stations and road stops, join them into lines, and buy vehicles. Every line shows what it earns.',
+    text: 'The valley’s towns need passenger service, and its farms, forests and oil wells need their cargo moved. Build stations and road stops, join them into lines, and buy vehicles. Every line shows what it earns. Tap the target pill at the top for contracts: finish one in time for a cash reward.',
   },
   {
     title: 'Build a line',
@@ -66,7 +70,7 @@ const HELP: { title: string; text: string }[] = [
   },
   {
     title: 'Vehicles',
-    text: 'Open a line to buy vehicles. Each year brings new models: faster and bigger, but dearer to buy and run. Vehicles cost more to run as they age; renew them from the line. Turn on Full load to make vehicles wait at the first stop until they are full.',
+    text: 'Open a line to buy vehicles. Each year brings new models: faster and bigger, but dearer to buy and run. Vehicles cost more to run and break down more often as they age; renew them from the line. Turn on Full load to make vehicles wait at the first stop until they are full.',
   },
   {
     title: 'Freight',
@@ -74,7 +78,7 @@ const HELP: { title: string; text: string }[] = [
   },
   {
     title: 'Towns grow',
-    text: 'Towns with good passenger service and steady food, goods and fuel grow, up to about four times their size. In Finance you can set ticket prices: dearer tickets earn more per rider, but fewer people travel. The layers button at the top shows coverage and cargo flows.',
+    text: 'Towns with good passenger service and steady food, goods and fuel grow, up to about four times their size. Every stop has a rating: frequent, roomy, new and fast service draws more passengers and more of an industry’s output. Booms and recessions come and go. In Finance you can set ticket prices: dearer tickets earn more per rider, but fewer people travel. The layers button at the top shows coverage and cargo flows.',
   },
   {
     title: 'Stay solvent',
@@ -86,8 +90,8 @@ export interface HudCallbacks {
   setSpeed(s: number): void;
   setTool(t: Tool): void;
   setLayer(l: Layer): void;
-  start(): void;
-  resume(): void;
+  settings(): void;
+  quit(): void;
   helpToggled(open: boolean): void;
   sheetChanged(sheet: Sheet | null): void;
   focus(target: { stop?: number; line?: number; town?: number; industry?: number }): void;
@@ -100,8 +104,6 @@ export interface HudState {
   tool: Tool;
   layer: Layer;
   started: boolean;
-  /** A saved company exists that the title screen can continue. */
-  saved: boolean;
 }
 
 /** A rendered sheet: structure (rebuilt only when `key` changes) plus live values patched in place. */
@@ -116,6 +118,7 @@ type Live = { text: string; bad?: boolean };
 
 const FREIGHT_LABEL = (f: Freight) => (f === 'pax' ? 'Passengers' : CARGO_LABEL[f]);
 const pct = (x: number) => `${Math.round(x * 100)}%`;
+const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const round = (x: number) => Math.round(x).toLocaleString('en-US');
 const KIND_NAME: Record<VehicleType['kind'], string> = { train: 'train', freight: 'freight train', bus: 'bus', truck: 'truck' };
 const plural = (n: number, s: string) => `${n} ${s}${n === 1 ? '' : s.endsWith('s') ? 'es' : 's'}`;
@@ -130,6 +133,8 @@ const REFRESH_MS = 250;
 
 /** DOM overlay. Acts on click (so a scroll that starts on a button is not a tap) and never rebuilds a sheet while it is being touched. */
 export class Hud {
+  /** The player's company name, shown on the menu sheet. */
+  company = '';
   private keys = new Map<string, string>();
   private top: HTMLElement;
   private bar: HTMLElement;
@@ -187,8 +192,16 @@ export class Hud {
     return { top: this.top.getBoundingClientRect().bottom + 6, bottom: window.innerHeight - this.bar.getBoundingClientRect().top + 6 };
   }
 
-  toast(msg: string, ms = 2200): void {
+  /** A short message at the top; `bad` marks an error, which shakes once. */
+  toast(msg: string, ms = 2200, bad = false): void {
     this.toastEl.textContent = msg;
+    // Sit just under the top bar (and the contract pill, when it shows).
+    this.toastEl.style.top = `${Math.round(this.top.getBoundingClientRect().bottom + 8)}px`;
+    this.toastEl.classList.remove('bad');
+    if (bad) {
+      void this.toastEl.offsetWidth; // restart the shake
+      this.toastEl.classList.add('bad');
+    }
     this.toastEl.style.opacity = '1';
     clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => (this.toastEl.style.opacity = '0'), ms);
@@ -258,10 +271,12 @@ export class Hud {
       case 'layer':
         this.layersOpen = false;
         return this.cb.setLayer(arg as Layer);
-      case 'start':
-        return this.cb.start();
-      case 'resume':
-        return this.cb.resume();
+      case 'settings':
+        this.openSheet(null);
+        return this.cb.settings();
+      case 'quit':
+        this.openSheet(null);
+        return this.cb.quit();
       case 'help':
         this.openSheet(null);
         return this.openHelp();
@@ -281,9 +296,25 @@ export class Hud {
         return this.openSheet(this.sheet?.kind === 'lines' ? null : { kind: 'lines' });
       case 'finance':
         return this.openSheet(this.sheet?.kind === 'finance' ? null : { kind: 'finance', tab: 'overview' });
+      case 'contracts':
+        return this.openSheet(this.sheet?.kind === 'contracts' ? null : { kind: 'contracts' });
+      case 'accept': {
+        const why = w.desk.accept(w, n);
+        if (why) this.toast(why, 2200, true);
+        else this.toast('Contract accepted. The clock is running.');
+        return;
+      }
+      case 'decline':
+        return w.desk.decline(n);
+      case 'show-contract': {
+        const c = w.desk.list.find((x) => x.id === n);
+        if (!c) return;
+        this.openSheet(null);
+        return this.cb.focus(c.industry >= 0 ? { industry: c.industry } : { town: c.town });
+      }
       case 'go': {
         // From the menu hub: a list sheet, with back to the menu.
-        const kind = arg as 'lines' | 'vehicles' | 'towns' | 'industries' | 'news' | 'finance';
+        const kind = arg as 'lines' | 'vehicles' | 'towns' | 'industries' | 'news' | 'finance' | 'contracts';
         return this.pushSheet(kind === 'finance' ? { kind, tab: 'overview' } : { kind });
       }
       case 'tab':
@@ -310,7 +341,7 @@ export class Hud {
       case 'buy': {
         const [id, model] = arg.split('.');
         const r = w.addVehicle(Number(id), model);
-        this.toast(typeof r === 'string' ? r : `Bought a ${r.type.name}`);
+        this.toast(typeof r === 'string' ? r : `Bought a ${r.type.name}`, 2200, typeof r === 'string');
         return;
       }
       case 'sell': {
@@ -350,15 +381,15 @@ export class Hud {
         return this.replaceTop({ kind: 'line', id: n, confirmDelete: true });
       case 'demolish': {
         const why = w.removeStop(n);
-        if (why) this.toast(why);
+        if (why) this.toast(why, 2200, true);
         else this.openSheet(null);
         return;
       }
       case 'borrow':
-        if (!w.econ.borrow()) this.toast(`Loan limit is ${money(CONFIG.maxLoan)}`);
+        if (!w.econ.borrow()) this.toast(`Loan limit is ${money(CONFIG.maxLoan)}`, 2200, true);
         return;
       case 'repay':
-        if (!w.econ.repay()) this.toast(w.econ.loan > 0 ? 'Not enough cash to repay' : 'No loan to repay');
+        if (!w.econ.repay()) this.toast(w.econ.loan > 0 ? 'Not enough cash to repay' : 'No loan to repay', 2200, true);
         return;
       case 'price': {
         const mode = arg.slice(0, -1) as Mode;
@@ -389,7 +420,8 @@ export class Hud {
     const w = (this.world = s.world);
     const { year, month } = w.date();
     const cash = w.econ.cash;
-    this.set(this.top, 'top', [s.speed, s.layer].join('|'), () => {
+    const obj = objective(w);
+    this.set(this.top, 'top', [s.speed, s.layer, obj.key].join('|'), () => {
       const btn = (act: string, icon: string, on: boolean, label: string) =>
         `<button class="icon-btn${on ? ' on' : ''}" data-act="${act}" aria-label="${label}">${icon}</button>`;
       return `
@@ -400,9 +432,12 @@ export class Hud {
           ${btn('speed:2', ICON.fast, s.speed === 2, 'Fast')}
           ${btn('speed:4', ICON.faster, s.speed === 4, 'Fastest')}
           ${btn('layers', ICON.layers, s.layer !== 'lines', 'Map layers')}
-        </div>`;
+        </div>
+        ${obj.html}`;
     });
-    this.patch(this.top, { cash: { text: money(cash), bad: cash < 0 }, date: { text: `${MONTHS[month]} ${year}` } });
+    this.patch(this.top, { cash: { text: money(cash), bad: cash < 0 }, date: { text: `${MONTHS[month]} ${year}` }, ...obj.live });
+    const fill = this.top.querySelector<HTMLElement>('.objective i');
+    if (fill) fill.style.width = obj.fill;
 
     this.set(this.bar, 'bar', [s.tool, this.sheet?.kind].join('|'), () => {
       const tools = TOOLS.map(
@@ -427,7 +462,7 @@ export class Hud {
       this.lastRefresh = now;
       this.renderSheet(w);
     }
-    this.renderOverlay(w, s);
+    this.renderOverlay();
   }
 
   private renderSheet(w: World): void {
@@ -494,6 +529,8 @@ export class Hud {
         return this.financeView(w, sh.tab);
       case 'news':
         return this.newsView(w);
+      case 'contracts':
+        return this.contractsView(w);
     }
   }
 
@@ -502,10 +539,11 @@ export class Hud {
     const tile = (go: string, title: string, sub: string) =>
       `<button class="tile" data-act="${go}"><b>${title}</b><small>${sub}</small></button>`;
     return {
-      key: `menu|${w.lines.length}|${w.vehicles.length}|${w.news.length}|${lossy}`,
-      title: 'Menu',
+      key: `menu|${w.lines.length}|${w.vehicles.length}|${w.news.length}|${lossy}|${w.desk.list.length}|${w.desk.active.length}`,
+      title: this.company ? esc(this.company) : 'Menu',
       sub: 'Your company at a glance',
       body: `<div class="tiles">
+        ${tile('go:contracts', 'Contracts', `${w.desk.active.length} active · ${plural(w.desk.offers.length, 'offer')} · ${RANKS[w.desk.rank()]}`)}
         ${tile('go:finance', 'Finance', `Value ${money(w.companyValue())}`)}
         ${tile('go:lines', 'Lines', `${plural(w.lines.length, 'line')}${lossy ? ` · ${lossy} losing money` : ''}`)}
         ${tile('go:vehicles', 'Vehicles', plural(w.vehicles.length, 'vehicle'))}
@@ -513,7 +551,9 @@ export class Hud {
         ${tile('go:industries', 'Industries', `${w.industries.length} sites`)}
         ${tile('go:news', 'News', w.news.length ? w.news[w.news.length - 1].text : 'Nothing yet')}
         ${tile('help', 'How to play', 'Six short pages')}
-      </div>`,
+        ${tile('settings', 'Settings', 'Sound, vibration, graphics')}
+      </div>
+      <button class="ghost exit" data-act="quit">Save and exit to title</button>`,
       live: {},
     };
   }
@@ -528,16 +568,24 @@ export class Hud {
     const cap = CONFIG.stop[st.mode].capacity;
     const total = w.waitingTotal(st);
     const town = st.town >= 0 ? w.towns[st.town].name : 'Countryside';
-    const live: Record<string, Live> = { wait: { text: `${round(total)} / ${cap}`, bad: total >= cap * 0.9 }, res: { text: round(st.residents) } };
+    const parts = w.ratingParts(st);
+    const served = lines.length > 0;
+    const live: Record<string, Live> = {
+      wait: { text: `${round(total)} / ${cap}`, bad: total >= cap * 0.9 },
+      res: { text: round(st.residents) },
+      rating: { text: served ? pct(st.rating) : '·', bad: served && st.rating < 0.5 },
+    };
     for (const f of kinds) live[`w-${f}`] = { text: round(by[f]!) };
     return {
-      key: `stop|${id}|${kinds.join()}|${lines.map((l) => l.id).join()}|${inds.length}|${st.town}`,
+      key: `stop|${id}|${kinds.join()}|${lines.map((l) => l.id).join()}|${inds.length}|${st.town}|${Math.round(parts.target * 20)}|${Math.round(st.rating * 20)}`,
       title: st.name,
       sub: `${st.mode === 'rail' ? 'Station' : 'Road stop'} · ${town}`,
       body: `<div class="stats">
           ${stat('Waiting', lv('wait', live.wait))}
           ${stat('Residents in reach', lv('res', live.res))}
+          ${stat('Rating', lv('rating', live.rating))}
         </div>
+        ${served ? ratingRows(w, st, parts) : ''}
         ${kinds.length ? `<div class="rows">${kinds.map((f) => `<div class="row"><span class="grow">${FREIGHT_LABEL(f)}</span>${lv(`w-${f}`, live[`w-${f}`])}</div>`).join('')}</div>` : '<p class="hint">Nobody is waiting.</p>'}
         ${inds.length ? `<h3>Industries in reach</h3><div class="list">${inds.map((i) => `<button class="list-row" data-act="open-industry:${i.id}"><span class="dot" style="background:${THEME.cargo[i.produces]}"></span><span class="grow">${i.name}<small>${INDUSTRY[i.kind].label}</small></span></button>`).join('')}</div>` : ''}
         <h3>Lines</h3>
@@ -688,7 +736,7 @@ export class Hud {
     for (const g of v.load) by.set(g.what, (by.get(g.what) ?? 0) + g.n);
     const live: Record<string, Live> = {
       load: { text: `${round(loadOf(v))} / ${v.type.capacity}` },
-      where: { text: `${v.state === 'dwelling' ? 'At' : 'To'} ${w.stopById(v.state === 'dwelling' ? (v.dockedAt ?? v.toStation) : v.toStation)?.name ?? '?'}` },
+      where: { text: v.broken > 0 ? 'Broken down' : `${v.state === 'dwelling' ? 'At' : 'To'} ${w.stopById(v.state === 'dwelling' ? (v.dockedAt ?? v.toStation) : v.toStation)?.name ?? '?'}`, bad: v.broken > 0 },
       speed: { text: `${Math.round(v.speed)} km/h` },
     };
     return {
@@ -702,6 +750,7 @@ export class Hud {
           ${stat('Age', static_(`${w.ageYears(v).toFixed(1)} years`))}
           ${stat('Running / month', static_(money(w.runningCost(v))))}
           ${stat('Resale value', static_(money(w.saleValue(v))))}
+          ${stat('Breakdowns', static_(`${v.breakdowns} · about ${(CONFIG.breakdown.perYear + CONFIG.breakdown.perYearOfAge * w.ageYears(v)).toFixed(1)} a year now`))}
         </div>
         ${by.size ? `<div class="rows">${[...by].map(([f, k]) => `<div class="row"><span class="grow">${FREIGHT_LABEL(f)}</span><b>${round(k)}</b></div>`).join('')}</div>` : '<p class="hint">Empty right now.</p>'}
         <div class="row-actions">
@@ -823,6 +872,7 @@ export class Hud {
           ${stat('Company value', lv('value', live.value))}
           ${stat('This month so far', lv('monthNet', live.monthNet))}
           ${stat('Last month', static_(money(Economy.net(e.last)), Economy.net(e.last) < 0))}
+          ${stat('Economy', w.cycle ? `${static_(`${w.cycle.kind === 'boom' ? 'Boom' : 'Slump'} ${w.cycle.factor > 1 ? '+' : '−'}${Math.round(Math.abs(w.cycle.factor - 1) * 100)}%`, w.cycle.kind === 'slump')}<span class="stat-note">until ${MONTHS[w.cycle.until % 12]} ${CONFIG.startYear + Math.floor(w.cycle.until / 12)}</span>` : static_('Normal'))}
         </div>
         <h3>Cash, last ${e.history.length} months</h3>
         ${chart(e.history.map((h) => h.cash), { color: '#f2a43a' })}
@@ -839,6 +889,7 @@ export class Hud {
         ['Loan interest', 'interest'],
         ['Construction', 'construction'],
         ['Vehicles bought', 'vehicles'],
+        ['Contracts', 'contracts'],
       ];
       const cell = (n: number) => `<td class="${n < 0 ? 'neg' : ''}">${n === 0 ? '·' : money(n)}</td>`;
       const { year } = w.date();
@@ -867,6 +918,48 @@ export class Hud {
     return { key, title: 'Finance', sub: `${MONTHS[w.date().month]} ${w.date().year}`, body: `<div class="segs">${tabs}</div>${body}`, live };
   }
 
+  private contractsView(w: World): View {
+    const d = w.desk;
+    const m = w.month;
+    const rank = d.rank();
+    const goals = d.goals(w);
+    const active = d.active;
+    const offers = d.offers;
+    const full = active.length >= MAX_ACTIVE;
+    const head = (c: Contract) => `<div class="c-head"><span class="c-kind">${KIND_LABEL[c.kind]}</span><b>${esc(c.title)}</b></div><p class="c-detail">${esc(c.detail)}</p>`;
+    const activeCard = (c: Contract) => {
+      const left = c.until - m;
+      const amount = c.kind === 'link' ? '' : `<div class="meter"><div class="bar-track"><i style="width:${(c.progress / c.amount) * 100}%"></i></div><span>${round(c.progress)} / ${round(c.amount)}</span></div>`;
+      return `<div class="contract on">${head(c)}${amount}
+        <div class="c-foot"><span>Pays <b>${money(c.reward)}</b></span><span class="${left <= 1 ? 'neg' : ''}">${left <= 0 ? 'Due now' : `${plural(left, 'month')} left`}</span><button class="ghost" data-act="show-contract:${c.id}">Show</button></div></div>`;
+    };
+    const offerCard = (c: Contract) => `<div class="contract">${head(c)}
+        <div class="c-terms"><span>Pays <b>${money(c.reward)}</b></span><span>${plural(c.months, 'month')} to finish</span><span>Miss it: <b class="neg">−${money(c.penalty)}</b></span></div>
+        <div class="row-actions"><button class="primary" data-act="accept:${c.id}" ${full ? 'disabled' : ''}>Accept</button><button class="ghost" data-act="show-contract:${c.id}">Show</button><button class="ghost" data-act="decline:${c.id}" aria-label="Decline">Decline</button></div>
+        <small class="c-expire">Offer ends in ${plural(Math.max(1, c.until - m), 'month')}</small></div>`;
+    const goalRow = (g: (typeof goals)[number]) => {
+      const done = d.goalsDone.includes(g.key);
+      const fmt = (x: number) => (g.format === 'money' ? money(x) : round(x));
+      return `<div class="goal${done ? ' done' : ''}"><span class="tick">${done ? '✓' : ''}</span><span class="grow">${g.title}${
+        done ? '' : `<span class="meter"><span class="bar-track"><i style="width:${Math.min(100, (Math.max(0, g.value) / g.target) * 100)}%"></i></span><small>${fmt(Math.max(0, g.value))} / ${fmt(g.target)}</small></span>`
+      }</span></div>`;
+    };
+    const toNext = rank < RANKS.length - 1 ? 2 * (rank + 1) - d.goalsDone.length : 0;
+    return {
+      key: `contracts|${m}|${d.list.map((c) => `${c.id}${c.state}${Math.floor(c.progress)}`).join(',')}|${d.goalsDone.length}|${goals.map((g) => Math.floor((Math.max(0, g.value) / g.target) * 50)).join('')}`,
+      title: 'Contracts',
+      sub: `${RANKS[rank]} · ${d.done} done${d.failed ? ` · ${d.failed} missed` : ''}`,
+      body: `<h3>Active <small>${active.length} of ${MAX_ACTIVE}</small></h3>
+        ${active.length ? active.map(activeCard).join('') : '<p class="hint">No contracts running. Accept an offer below: the reward is paid the moment you finish.</p>'}
+        <h3>Offers</h3>
+        ${offers.length ? offers.map(offerCard).join('') : '<p class="hint">No offers right now. A new one arrives each month.</p>'}
+        ${full && offers.length ? '<p class="hint">Finish an active contract before taking another.</p>' : ''}
+        <h3>Career goals <small>${RANKS[rank]}${toNext > 0 ? ` · ${plural(toNext, 'goal')} to ${RANKS[rank + 1]}` : ''}</small></h3>
+        <div class="goals">${goals.map(goalRow).join('')}</div>`,
+      live: {},
+    };
+  }
+
   private newsView(w: World): View {
     const items = [...w.news].reverse();
     return {
@@ -887,34 +980,8 @@ export class Hud {
 
   // ---------- overlays ----------
 
-  private renderOverlay(w: World, s: HudState): void {
-    let key = 'none';
-    if (this.help !== null) key = `help:${this.help}`;
-    else if (!s.started) key = `start:${s.saved}`;
-    else if (w.over) key = `over:${Math.round(w.delivered)}`;
-    this.set(this.overlay, 'overlay', key, () => {
-      if (this.help !== null) return this.helpCard();
-      if (!s.started)
-        return `<div class="overlay"><div class="card">
-          <h1>Small Transit</h1>
-          <p>Run a transport company in a river valley. Carry passengers between six towns and freight from farms, forests and an oil well, and stay in the black.</p>
-          <div class="actions">${
-            s.saved
-              ? '<button class="primary" data-act="resume">Continue</button><button class="ghost" data-act="start">New company</button>'
-              : '<button class="primary" data-act="start">New company</button>'
-          }<button class="ghost" data-act="help">How to play</button></div>
-          ${s.saved ? '<p class="hint">Your company is saved every month and when you leave. A new company replaces it.</p>' : ''}
-        </div></div>`;
-      if (w.over) {
-        const { year, month } = w.date();
-        return `<div class="overlay"><div class="card">
-          <h2>Bankrupt</h2>
-          <p>Your company closed in ${MONTHS[month]} ${year} after carrying ${round(w.delivered)} passengers and ${round(w.deliveredCargo)} cargo.</p>
-          <div class="actions"><button class="primary" data-act="start">Start again</button></div>
-        </div></div>`;
-      }
-      return '';
-    });
+  private renderOverlay(): void {
+    this.set(this.overlay, 'overlay', this.help !== null ? `help:${this.help}` : 'none', () => (this.help !== null ? this.helpCard() : ''));
   }
 
   private helpCard(): string {
@@ -937,6 +1004,49 @@ export class Hud {
 }
 
 /** Identity of a sheet, ignoring view state, to keep scroll position across rebuilds of the same sheet. */
+const KIND_LABEL: Record<Contract['kind'], string> = { deliver: 'Delivery', supply: 'Town supply', pax: 'Passengers', link: 'New link' };
+
+/** The pill under the top bar: the most urgent contract, or the offers waiting. */
+function objective(w: World): { key: string; html: string; live: Record<string, Live>; fill: string } {
+  const active = [...w.desk.active].sort((a, b) => a.until - b.until);
+  const c = active[0];
+  if (c) {
+    const left = Math.max(0, c.until - w.month);
+    const text = c.kind === 'link' ? `${plural(left, 'month')} left` : `${round(c.progress)}/${round(c.amount)} · ${left} mo`;
+    return {
+      key: `c${c.id}${active.length}`,
+      html: `<button class="objective" data-act="contracts" aria-label="Contracts">${ICON.target}<span class="grow"><b>${esc(c.title)}</b><small data-live="obj">${text}</small></span>${active.length > 1 ? `<em>+${active.length - 1}</em>` : ''}<i></i></button>`,
+      live: { obj: { text, bad: left <= 1 } },
+      fill: `${c.kind === 'link' ? 0 : (c.progress / c.amount) * 100}%`,
+    };
+  }
+  const n = w.desk.offers.length;
+  if (!n) return { key: 'none', html: '', live: {}, fill: '0%' };
+  return {
+    key: `o${n}`,
+    html: `<button class="objective offer" data-act="contracts" aria-label="Contracts">${ICON.target}<span class="grow"><b>${plural(n, 'contract offer')}</b><small>Tap to pick one</small></span><i></i></button>`,
+    live: {},
+    fill: '0%',
+  };
+}
+
+/** Why a stop's rating is where it is: each factor as a bar, weakest first. */
+function ratingRows(w: World, st: Stop, p: ReturnType<World['ratingParts']>): string {
+  const since = (w.time - st.lastCall) / CONFIG.monthSeconds;
+  const rows: [string, number, string][] = [
+    ['Service', p.service, since < 0.05 ? 'A vehicle is here now' : `Last call ${since < 1 ? `${Math.round(since * 30)} days` : `${since.toFixed(1)} months`} ago`],
+    ['Room', p.room, `${pct(1 - p.room)} full`],
+    ['Vehicle age', p.age, st.lastSpeed ? `Last one ${st.lastAge.toFixed(0)} years old` : 'No vehicle yet'],
+    ['Vehicle speed', p.speed, st.lastSpeed ? `Last one ${st.lastSpeed} km/h` : 'No vehicle yet'],
+  ];
+  rows.sort((a, b) => a[1] - b[1]);
+  const draw = Math.min(1, w.drawOf(st));
+  return `<div class="rows rating">${rows
+    .map(([label, v, why]) => `<div class="row"><span class="grow">${label}<small>${why}</small></span><span class="meter"><span class="bar-track"><i style="width:${Math.round(v * 100)}%"></i></span></span></div>`)
+    .join('')}</div>
+    <p class="hint">Heading for ${pct(p.target)}. Rating sets how many passengers turn up here and how much of an industry’s output you get: ${pct(draw)} of it now${draw < 1 ? '; a rating of 75% gets it all' : ''}. Frequent, roomy, new and fast service rates best.</p>`;
+}
+
 function sheetId(s: Sheet): string {
   return 'id' in s ? `${s.kind}:${s.id}` : s.kind === 'buy' ? `buy:${s.line}:${s.carries}` : s.kind;
 }
