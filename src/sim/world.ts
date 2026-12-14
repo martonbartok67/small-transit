@@ -4,6 +4,7 @@ import { dist, offsetPolyline, polylineLength, type Vec2 } from './geom';
 import { Rng } from './rng';
 import { ahead, departDir, Router } from './router';
 import { Terrain, type WayMask } from './terrain';
+import { ContractDesk } from './contracts';
 import { assignCatchment, blockAlong, buildTowns, growTown, isDry, lotKey, refreshPopulations, townRadius, type Lots } from './towns';
 import type { Carries, District, Freight, Group, House, Industry, Line, MapDef, Mode, News, Segment, SimEvent, Stop, Town, Vehicle, VehicleType } from './types';
 import { dock, loadOf, resyncVehicles, segPath, updateVehicle } from './vehicles';
@@ -11,7 +12,7 @@ import { dock, loadOf, resyncVehicles, segPath, updateVehicle } from './vehicles
 export const LINE_SPACING: Record<Mode, number> = { rail: 9, road: 7 };
 export const LINE_COLORS = 8;
 /** Bump when the save layout changes; older saves are then ignored. */
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 
 /** Seconds between passenger spawning, cargo production and patience updates. */
 const TICK = 0.5;
@@ -75,6 +76,8 @@ export class World {
   /** Company news, newest last (last 60 items). */
   news: News[] = [];
   networkVersion = 0;
+  /** Contract offers, active contracts and career goals. */
+  desk: ContractDesk;
   /** Increments whenever houses or stops change, so catchment-derived caches refresh. */
   catchVersion = 0;
   readonly router: Router;
@@ -132,6 +135,8 @@ export class World {
       notedRate: INDUSTRY[d.kind].accepts ? 0 : CONFIG.industry.start,
     }));
     this.router = new Router(this);
+    this.desk = new ContractDesk(seed);
+    this.desk.fill(this);
   }
 
   // ---------- lookups ----------
@@ -267,6 +272,7 @@ export class World {
       push(t.history, t.pop, 36);
       if (Math.floor(t.pop / 1000) > Math.floor(before[t.id] / 1000)) this.say(`${t.name} passes ${(Math.floor(t.pop / 1000) * 1000).toLocaleString('en-US')} people.`, 'good');
     }
+    this.desk.closeMonth(this);
     const bankrupt = this.econ.closeMonth();
     if (this.monthIndex % 12 === 0) {
       this.econ.closeYear();
@@ -488,10 +494,12 @@ export class World {
     if (what === 'pax') {
       this.delivered += n;
       if (st.town >= 0) this.towns[st.town].tripsMonth += n;
+      this.desk.delivered(this, what, st, -1, n);
       return;
     }
     this.deliveredCargo += n;
     const ind = st.industries.map((j) => this.industries[j]).find((i) => i.accepts === what);
+    this.desk.delivered(this, what, st, ind ? ind.id : -1, n);
     if (ind) ind.receivedMonth += n;
     else if (st.town >= 0 && TOWN_CARGO.includes(what)) {
       const t = this.towns[st.town];
@@ -700,6 +708,8 @@ export class World {
       this.lines.push(line);
     }
     this.rebuildNetwork();
+    this.desk.checkLinks(this);
+    this.desk.checkGoals(this);
     return line;
   }
 
@@ -968,6 +978,7 @@ export class World {
       lines: this.lines,
       vehicles: this.vehicles.map((v) => ({ ...v, type: v.type.key })),
       ways: [...this.ways.values()],
+      desk: this.desk.save(),
     });
   }
 
@@ -1002,6 +1013,7 @@ export class World {
       w.vehicles = (d.vehicles as (Omit<Vehicle, 'type'> & { type: string })[]).map((v) => ({ ...v, type: VEHICLES[v.type] }));
       if (w.vehicles.some((v) => !v.type)) return null;
       w.ways = new Map((d.ways as Way[]).map((x) => [x.key, x]));
+      w.desk.load(d.desk);
       for (const way of w.ways.values()) blockAlong(w.lots, way.path, wayClearance(way));
       w.refreshMask();
       for (const st of w.stops) if (st.mode === 'rail') blockAlong(w.lots, [st.pos, st.pos], STATION_CLEARANCE);
@@ -1070,21 +1082,33 @@ export function money(n: number): string {
 /**
  * Bring an older save up to the current layout, or null when it is too old.
  * Version 2 (passenger and freight flows, no vehicle models) gains the oil chain,
- * 1950 vehicle models, and empty histories.
+ * 1950 vehicle models, and empty histories; version 3 gains contracts and goals.
  */
 function upgrade(d: any, fresh: World): any | null {
-  if (d.v === SAVE_VERSION) return d;
-  if (d.v !== 2) return null;
-  const model: Record<string, string> = { train: 'steam', freight: 'goods', bus: 'bus', truck: 'truck' };
-  return {
-    ...d,
-    v: SAVE_VERSION,
-    news: [],
-    towns: d.towns.map((t: any) => ({ supplyBy: {}, supplyLastBy: {}, history: [], ...t })),
-    industries: fresh.industries.map((ind, i) => (d.industries[i] ? { history: [], notedRate: d.industries[i].rate, ...d.industries[i] } : ind)),
-    lines: d.lines.map((l: any) => ({ fullLoad: false, history: [], ...l })),
-    vehicles: d.vehicles.map((v: any) => ({ ...v, type: model[v.type] ?? v.type, bornAt: d.time, held: 0 })),
-  };
+  if (d.v === 2) {
+    const model: Record<string, string> = { train: 'steam', freight: 'goods', bus: 'bus', truck: 'truck' };
+    d = {
+      ...d,
+      v: 3,
+      news: [],
+      towns: d.towns.map((t: any) => ({ supplyBy: {}, supplyLastBy: {}, history: [], ...t })),
+      industries: fresh.industries.map((ind, i) => (d.industries[i] ? { history: [], notedRate: d.industries[i].rate, ...d.industries[i] } : ind)),
+      lines: d.lines.map((l: any) => ({ fullLoad: false, history: [], ...l })),
+      vehicles: d.vehicles.map((v: any) => ({ ...v, type: model[v.type] ?? v.type, bornAt: d.time, held: 0 })),
+    };
+  }
+  if (d.v === 3) {
+    // Version 4 adds contracts and goals: start with an empty board that fills month by month.
+    const econ = { ...d.econ };
+    for (const k of ['month', 'last', 'year', 'lastYear']) if (econ[k]) econ[k] = { contracts: 0, ...econ[k] };
+    d = {
+      ...d,
+      v: 4,
+      econ,
+      desk: { list: [], done: 0, failed: 0, goalsDone: [], rng: fresh.desk.rng.state, nextId: 1 },
+    };
+  }
+  return d.v === SAVE_VERSION ? d : null;
 }
 
 /** Append to a rolling history, keeping the last `max` entries. */

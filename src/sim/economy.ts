@@ -1,7 +1,7 @@
 import { CONFIG } from './config';
 import type { Ledger, Mode } from './types';
 
-const emptyLedger = (): Ledger => ({ fares: 0, freight: 0, running: 0, maintenance: 0, interest: 0, construction: 0, vehicles: 0 });
+const emptyLedger = (): Ledger => ({ fares: 0, freight: 0, running: 0, maintenance: 0, interest: 0, construction: 0, vehicles: 0, contracts: 0 });
 
 /** Company finances: cash, loan, a ledger for this month and last, and the bankruptcy rule. */
 export class Economy {
@@ -27,12 +27,12 @@ export class Economy {
   }
 
   /** Running costs that are charged regardless of cash. */
-  charge(kind: 'running' | 'maintenance' | 'interest', amount: number): void {
+  charge(kind: 'running' | 'maintenance' | 'interest' | 'contracts', amount: number): void {
     this.cash -= amount;
     this.month[kind] -= amount;
   }
 
-  earn(kind: 'fares' | 'freight', amount: number): void {
+  earn(kind: 'fares' | 'freight' | 'contracts', amount: number): void {
     this.cash += amount;
     this.month[kind] += amount;
   }
@@ -92,6 +92,6 @@ export class Economy {
   }
 
   static net(l: Ledger): number {
-    return l.fares + l.freight + l.running + l.maintenance + l.interest + l.construction + l.vehicles;
+    return l.fares + l.freight + l.running + l.maintenance + l.interest + l.construction + l.vehicles + l.contracts;
   }
 }

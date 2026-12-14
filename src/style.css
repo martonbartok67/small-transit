@@ -100,6 +100,7 @@ button:focus-visible {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .cash {
@@ -1642,5 +1643,183 @@ h2 {
   /* The page count above the title already says where you are. */
   .help-nav .dots {
     display: none;
+  }
+}
+
+/* ---------- contracts ---------- */
+.objective {
+  position: relative;
+  flex-basis: 100%;
+  max-width: 360px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  border-radius: 14px;
+  padding: 8px 12px 10px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  color: var(--ink);
+}
+.objective svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: var(--accent);
+}
+.objective .grow {
+  min-width: 0;
+  flex: 1;
+}
+.objective b {
+  display: block;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.objective small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.objective small.neg {
+  color: var(--bad);
+}
+.objective em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.objective i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 0;
+  background: var(--accent);
+  transition: width var(--t-ui) var(--ease);
+}
+.objective.offer svg {
+  animation: pulse 1.6s var(--ease) infinite;
+}
+@keyframes pulse {
+  50% {
+    transform: scale(1.18);
+  }
+}
+.sheet h3 small {
+  font-weight: 600;
+  color: var(--muted);
+  margin-left: 4px;
+}
+.contract {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 12px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.contract.on {
+  border-color: rgba(242, 164, 58, 0.55);
+}
+.c-head b {
+  display: block;
+  font-size: 16px;
+}
+.c-kind {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.c-detail {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.c-terms,
+.c-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 13px;
+}
+.c-foot .ghost {
+  margin-left: auto;
+}
+.c-expire {
+  font-size: 11px;
+  color: var(--muted);
+}
+.goals {
+  display: flex;
+  flex-direction: column;
+}
+.goal {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.goal:first-child {
+  border-top: none;
+}
+.goal .tick {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 800;
+}
+.goal.done .tick {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.goal.done .grow {
+  color: var(--muted);
+}
+.goal .meter {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.goal .grow {
+  flex: 1;
+  min-width: 0;
+}
+.goal .meter {
+  display: flex;
+  width: 100%;
+}
+.goal .bar-track {
+  flex: 0 0 128px;
+}
+.goal .meter small {
+  min-width: 112px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .objective.offer svg {
+    animation: none;
   }
 }

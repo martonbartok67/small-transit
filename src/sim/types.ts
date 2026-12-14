@@ -194,6 +194,8 @@ export interface Ledger {
   interest: number;
   construction: number;
   vehicles: number;
+  /** Contract rewards less penalties. */
+  contracts: number;
 }
 
 export interface TownDef {
@@ -234,4 +236,6 @@ export type SimEvent =
   | { type: 'monthEnd'; month: number }
   | { type: 'warning'; text: string }
   | { type: 'news'; news: News }
-  | { type: 'bankrupt' };
+  | { type: 'bankrupt' }
+  | { type: 'contract'; contract: number; ok: boolean; amount: number }
+  | { type: 'rank'; rank: number };

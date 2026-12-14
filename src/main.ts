@@ -453,7 +453,13 @@ function frame(now: number) {
       if (Economy.net(world.econ.last) > 0) audio.weekEnd();
       persist();
     } else if (ev.type === 'news') {
-      hud.toast(ev.news.text, 3000);
+      hud.toast(ev.news.text, ev.news.tone === 'info' ? 3000 : 4000, ev.news.tone === 'bad');
+    } else if (ev.type === 'contract') {
+      if (ev.ok) audio.weekEnd();
+      buzz(ev.ok ? [20, 40, 20, 40, 60] : [60, 80, 60]);
+    } else if (ev.type === 'rank') {
+      audio.weekEnd();
+      buzz([30, 50, 30, 50, 90]);
     } else if (ev.type === 'bankrupt') {
       persist();
       audio.gameOver();
