@@ -3,10 +3,11 @@ import { townRadius } from '../sim/towns';
 import type { Industry, Line, Mode, Stop, Town, Vehicle } from '../sim/types';
 import { vehiclePose } from '../sim/vehicles';
 import type { World } from '../sim/world';
+import { carriesFor, planLink, type LinkPlan, type Place } from '../sim/planner';
 import type { Camera } from './camera';
 import { buzz } from './settings';
 
-export type Tool = 'select' | 'rail' | 'road' | 'bulldoze';
+export type Tool = 'select' | 'link' | 'rail' | 'road' | 'bulldoze';
 
 type Drag =
   | { kind: 'pan'; last: Vec2 }
@@ -35,6 +36,8 @@ export interface EditorEvents {
   tapEmpty(): void;
   lineCreated(l: Line): void;
   toast(msg: string, bad?: boolean): void;
+  /** The two-tap builder picked its first place, or a plan is ready (or both were cleared). */
+  linkChanged(): void;
 }
 
 const DRAG_PX = 10;
@@ -64,6 +67,11 @@ export class Editor {
   /** A mouse is over the map with no button pressed (desktop), so the build ghost follows it. */
   hovering = false;
   private lastHover: number | null = null;
+  /** Two-tap builder: the first place tapped, and the plan once a second is tapped. */
+  linkA: Place | null = null;
+  plan: LinkPlan | null = null;
+  /** Mode the player chose on the plan card, or null to let the game pick. */
+  linkMode: Mode | null = null;
 
   constructor(
     private world: () => World,
@@ -201,7 +209,7 @@ export class Editor {
     }
     if (d.kind === 'press') {
       if (Math.hypot(sx - d.start.x, sy - d.start.y) < DRAG_PX) return;
-      // A drag that starts on a stop or a segment edits lines (select tool only); anything else pans.
+      // A drag that starts on a stop or a segment edits lines (select and advanced tools); anything else pans.
       if (this.tool === 'select' && d.stop) {
         this.drag = { kind: 'new', mode: d.stop.mode, stops: [d.stop.id], loop: false };
         this.lastHover = d.stop.id;
@@ -303,8 +311,73 @@ export class Editor {
     }
   }
 
+  /** The place under a tap: a stop, an industry or a town (by its area or its label). */
+  placeAt(sx: number, sy: number): Place | null {
+    const w = this.world();
+    const p = this.cam.toWorld(sx, sy);
+    const near = (q: Vec2, px: number) => {
+      const s = this.cam.toScreen(q);
+      return Math.hypot(s.x - sx, s.y - sy) < px;
+    };
+    const stop = this.stopAt(p);
+    if (stop) return { kind: 'stop', id: stop.id };
+    const ind = w.industries.find((i) => dist(i.pos, p) < 170 || near(i.pos, 36));
+    if (ind) return { kind: 'industry', id: ind.id };
+    let best: Town | null = null;
+    let bd = Infinity;
+    for (const t of w.towns) {
+      const d = dist(t.center, p);
+      if ((d < townRadius(t.pop) * 1.05 || near(t.center, 56)) && d < bd) {
+        bd = d;
+        best = t;
+      }
+    }
+    return best ? { kind: 'town', id: best.id } : null;
+  }
+
+  /** Clear the two-tap builder. */
+  clearLink(): void {
+    if (!this.linkA && !this.plan) return;
+    this.linkA = null;
+    this.plan = null;
+    this.linkMode = null;
+    this.ev.linkChanged();
+  }
+
+  /** Plan again (after the mode or extend choice changed). */
+  replan(extend = this.plan?.extend !== null): void {
+    if (!this.plan) return;
+    const { a, b } = this.plan;
+    this.plan = planLink(this.world(), this.linkMode ?? this.plan.mode, a, b, extend);
+    this.ev.linkChanged();
+  }
+
+  private tapLink(sx: number, sy: number): void {
+    const place = this.placeAt(sx, sy);
+    if (!place) {
+      if (this.plan) return this.clearLink();
+      this.ev.toast('Tap a town, an industry or a stop', true);
+      return;
+    }
+    const same = (x: Place | null) => !!x && x.kind === place.kind && x.id === place.id;
+    if (this.plan) {
+      // A new tap starts over from that place.
+      this.plan = null;
+      this.linkA = place;
+    } else if (!this.linkA) this.linkA = place;
+    else if (same(this.linkA)) this.linkA = null;
+    else {
+      const w = this.world();
+      const mode = this.linkMode ?? (carriesFor(w, this.linkA, place) === 'cargo' ? 'road' : 'rail');
+      this.plan = planLink(w, mode, this.linkA, place);
+    }
+    buzz(8);
+    this.ev.linkChanged();
+  }
+
   private tap(d: Extract<Drag, { kind: 'press' }>): void {
     const w = this.world();
+    if (this.tool === 'link') return this.tapLink(d.start.x, d.start.y);
     if (this.tool === 'rail' || this.tool === 'road') {
       const r = w.placeStop(this.tool, this.cursor);
       if (typeof r === 'string') this.ev.toast(r, true);

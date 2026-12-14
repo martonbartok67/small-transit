@@ -7,8 +7,8 @@ Every item gets a status, with one line saying why.
 
 Small Transit is a free browser game (a PWA). It has no business entity behind it, no accounts, no payments, and no data leaves the device.
 
-Last pass: 13 Dec 2026. Checked by:
-- `npm test` (28 tests).
+Last pass: 14 Dec 2026. Checked by:
+- `npm test` (39 tests).
 - `npm run build`.
 - Headless Chromium screenshots at 360×740, 390×844 and 768×1024 of: the title, new company (error, loading and success states), the game, and settings.
 
@@ -19,7 +19,9 @@ Last pass: 13 Dec 2026. Checked by:
 | One primary CTA per screen, above the fold | Apply | The title has one orange CTA (Continue when a save exists, otherwise New company). Setup has Found company, settings has Done, the bankruptcy report has Try again. Secondary actions are glass buttons or icons. |
 | Sticky CTA on mobile | Apply | On the setup and settings panels the CTA sits in a sticky footer, so it stays visible while the panel scrolls on short phones. |
 | Hick: at most 3 choices per decision | Apply | Region has 2 choices, difficulty 3, graphics 3 (cut from 4: Balanced was dropped, and old saves move to Auto). Settings and How to play left the title stack and became corner icons. |
-| Hick: in-game Menu hub (8 tiles) and toolbar (6 tools) | Skip | These are navigation and a persistent tool palette, not one-off decisions. Players return to them hundreds of times, so findability beats a cap. |
+| Hick: in-game Menu hub (8 tiles) and toolbar | Apply | The toolbar has five buttons: Explore, New line, Tools, Lines, Menu. The precise tools (Station, Road stop, Demolish) moved behind Tools. The Menu hub stays at 8 tiles: it is navigation players return to often, so findability beats a cap. |
+| First session: always say what to do next | Apply | A five-step guided opening in the goal pill, with a coach mark (pulsing ring and bubble) on the exact button or town to tap. After it, the pill shows the most useful next action and acts on tap. Advanced systems unlock one at a time with a short intro card. Checked by a scripted phone run from the title to step 5. |
+| Celebrate progress | Apply | Each step ends with a celebration card (burst, amount earned, step count), a chime and a vibration. Deliveries play a soft coin sound. |
 | Von Restorff: highlight the recommended choice | Apply | Greater Valley carries a "Recommended" tag. Standard difficulty and Auto graphics say "Recommended". The selected choice is shown in accent colour. |
 | Fitts: big targets near the thumb | Apply | Top bar buttons went from 36 to 44px. CTAs are 58 to 62px tall at the bottom of the screen. The toolbar sits at the thumb. Help page dots are hidden under 420px wide, because Back and Next do the same job with bigger targets. |
 | Respond under 400ms | Apply | Taps show a scale press within 120ms. Starting a company shows its loading state on the next frame, before the valley is generated. |
@@ -64,7 +66,7 @@ Last pass: 13 Dec 2026. Checked by:
 | Meta title and description of 160 characters or less | Apply | Title: "Small Transit: railway and road tycoon". The description is 139 characters. The 404 page has its own. |
 | OG image 1200×630 | Apply | `public/small-transit-railway-tycoon-og.jpg`: a render of the title screen, 1200×630, 146 KB, with `og:image:alt`, plus `og:*` and `twitter:card` tags. |
 | Absolute `og:image` and `og:url` | Deferred | Some scrapers need absolute URLs. This waits on the production domain. |
-| Favicon | Apply | Already there: SVG, 32px PNG, apple-touch icon and manifest icons. |
+| Favicon | Apply | Already there: SVG, 32px PNG, apple-touch icon and manifest icons. The maskable icon (`icon-maskable.svg` and its 512px PNG) shrinks the train and bus to 72% so they sit inside the 80% safe circle Android crops to. |
 | Real reviews linked to Google Business Profile | Skip | There is no business and no profile. Showing reviews would also need a statement on how they are verified (EU Omnibus rules). |
 | Search Console, sitemap, robots.txt | Deferred | All three need the production domain. With one page, the sitemap is a single URL. |
 | Analytics | Skip | Deliberately none. No tracking means no consent banner and no data leaving the device. |

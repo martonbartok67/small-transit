@@ -15,9 +15,13 @@ npm run build    # static build in dist/
 
 - **Title screen:** a flyover of a running valley. **New company** picks a name, a region (Greater Valley: 10 towns; Classic Valley: 6 towns) and a difficulty (Relaxed $3M, Standard $1.5M, Tycoon $800k starting capital). **Settings** (also in the in-game Menu) toggle sound, vibration and town traffic and set graphics to Auto, High or Saver.
 
+- **The opening:** a new company starts with a five-step guide in the goal pill under the cash: link two towns, earn the first fare (the game fast-forwards until it arrives, usually within 20 seconds), add a second vehicle ($100k bonus), take a contract (an easy starter on a town you serve) and link a third town ($150k bonus). A pulsing coach mark points at the exact button or town to tap, and each step ends with a celebration. Afterwards the pill always shows the most useful next thing: an empty or busy line, the most urgent contract, an unserved town worth linking, freight, or the next career goal. Tap it to act.
+- **Systems unlock one at a time,** each with a short intro card: contracts (with the third step, or month 4), stop ratings (month 9), breakdowns (month 18) and booms and recessions (month 30). Companies saved before this have everything on.
+- **New line (two taps):** tap New line, then two places (towns, industries or stops). The game picks good stops (reusing ones already there), routes the track or road, and adds the first vehicle; the card shows each cost and one Build button. Switch between train and bus (or freight train and truck) on the card. Starting from the end stop of a line offers to extend that line instead. A new stop that joins its first line opens with half a month of passengers already waiting.
+- **Tools** holds the precise tools (Station, Road stop, Demolish).
 - **Station / Road stop tools:** tap the map to build. While you hold, the stop's catchment lights up the houses it would reach (bright for people with no stop yet) and its tag counts them and names any industries in reach. A stop inside the dashed ring around an industry ships and receives its cargo.
 - Every delivery floats its earnings ("+$8k") up from the stop; a finished contract floats its reward from its town or industry.
-- **Select:** drag from a stop to another stop of the same kind to build a line. Track and roads follow the land: rivers need bridges, hills cost more, and new track through a town clears the houses in its way. Country roads and town streets already exist, so road lines along them are almost free.
+- **Explore:** drag from a stop to another stop of the same kind to build a line. Track and roads follow the land: rivers need bridges, hills cost more, and new track through a town clears the houses in its way. Country roads and town streets already exist, so road lines along them are almost free.
 - Drag a line's end bar to extend it, or back to its first stop to make a loop. Drag the middle of a line over a stop to add it, or over its own stop to remove it.
 - Tap a line to buy or sell vehicles: trains and buses carry passengers, freight trains and trucks carry cargo. Tap a stop, an industry, a town or a vehicle for details; Follow keeps the camera on a vehicle.
 - **Vehicle models** unlock by year (13 models, 1950 to 1990): newer ones are faster and bigger but dearer. Vehicles cost more to run as they age; **Renew** on a line replaces old or outdated ones with the newest model. **Full load** makes vehicles wait at the first stop until full.
@@ -45,11 +49,13 @@ src/sim/          deterministic simulation, no DOM
   vehicles.ts     vehicle movement and spacing
   towns.ts        compact towns on a lot grid (street frontage first, downtown), catchment, logistic growth
   economy.ts      cash, loan, monthly and yearly ledgers, history, ticket prices, bankruptcy
+  planner.ts      two-tap line planning: picks stops, routes the way, prices the line and its first vehicle
+  progress.ts     the guided opening steps and the systems that unlock over time
   config.ts       every balance number and the vehicle model catalogue
   maps/           the maps (greater.ts, valley.ts): rivers, hills, forests, country roads, towns, industries
 src/render3d/     3D renderer: height field, procedural textures, instanced towns, trees and vehicles, screen-space overlay
 src/render/       original Canvas 2D renderer (fallback) and the shared colour theme
-src/ui/           camera, gesture editor, menus (title, new company, settings, bankruptcy), settings storage, DOM HUD: sheets with a back stack that patch live numbers in place, so they scroll while the game runs
+src/ui/           camera, gesture editor, guide (goal pill and coach marks), menus (title, new company, settings, bankruptcy), settings storage, DOM HUD: sheets with a back stack that patch live numbers in place, so they scroll while the game runs
 tests/            unit tests and two bots (sensible, reckless) used for tuning
 ```
 

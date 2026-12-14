@@ -469,10 +469,15 @@ describe('difficulty', () => {
 });
 
 describe('contracts and goals', () => {
-  it('offers contracts from the start, the same for the same seed, without touching the rest of the sim', () => {
+  it('offers contracts once they open, the same for the same seed, without touching the rest of the sim', () => {
     const a = new World(VALLEY, 3);
     const b = new World(VALLEY, 3);
+    expect(a.desk.offers.length).toBe(0);
+    a.skipOpening();
+    b.skipOpening();
+    // An easy starter contract first, on a full board of three.
     expect(a.desk.offers.length).toBe(3);
+    expect(a.desk.offers[0].kind).toBe('pax');
     expect(a.desk.offers.map((c) => c.title)).toEqual(b.desk.offers.map((c) => c.title));
     for (const c of a.desk.offers) {
       expect(c.reward).toBeGreaterThan(0);
@@ -512,6 +517,7 @@ describe('contracts and goals', () => {
 
   it('keeps the contract board through a save', () => {
     const w = new World(VALLEY, 5);
+    w.skipOpening();
     w.desk.accept(w, w.desk.offers[0].id);
     runMonths(w, 2, sensible);
     const json = w.save();
@@ -525,6 +531,7 @@ describe('contracts and goals', () => {
 describe('stop ratings, breakdowns and the business cycle', () => {
   it('rates a served stop above a neglected one, and a better rating draws more passengers', () => {
     const w = new World(VALLEY, 6);
+    w.skipOpening();
     const a = must(w.placeStop('road', w.towns[0].center));
     const b = must(w.placeStop('road', w.towns[3].center));
     const line = must(w.commitLine(null, 'road', [a.id, b.id], false));
@@ -543,6 +550,7 @@ describe('stop ratings, breakdowns and the business cycle', () => {
   it('breaks old vehicles down more often than new ones', () => {
     const count = (ageYears: number) => {
       const w = new World(VALLEY, 8);
+      w.skipOpening();
       const a = must(w.placeStop('road', w.towns[0].center));
       const b = must(w.placeStop('road', w.towns[3].center));
       const line = must(w.commitLine(null, 'road', [a.id, b.id], false));
@@ -556,6 +564,7 @@ describe('stop ratings, breakdowns and the business cycle', () => {
 
   it('brings booms and recessions after the first year, and keeps them through a save', () => {
     const w = new World(VALLEY, 2);
+    w.skipOpening();
     let seen = false;
     for (let m = 0; m < 120 && !seen; m++) {
       runMonths(w, 1);
@@ -566,5 +575,114 @@ describe('stop ratings, breakdowns and the business cycle', () => {
     expect(w.mood()).not.toBe(1);
     const back = must(World.load(VALLEY, w.save()) ?? 'unreadable save');
     expect(back.cycle).toEqual(w.cycle);
+  });
+});
+
+describe('guided opening and two-tap building', () => {
+  it('plans a line between two towns with good stops and its first vehicle, and builds it in one go', async () => {
+    const { GREATER } = await import('../src/sim/maps/greater');
+    const { planLink, buildLink, suggestFirstLink } = await import('../src/sim/planner');
+    const w = new World(GREATER, 1);
+    const [a, b] = suggestFirstLink(w);
+    const plan = planLink(w, 'rail', { kind: 'town', id: a }, { kind: 'town', id: b });
+    expect(plan.ok).toBe(true);
+    expect(plan.carries).toBe('pax');
+    expect(plan.ends.every((e) => e.stop === null)).toBe(true);
+    // The stops go in the towns they name.
+    expect(dist(plan.ends[0].pos, w.towns[a].center)).toBeLessThan(townRadius(w.towns[a].pop));
+    expect(dist(plan.ends[1].pos, w.towns[b].center)).toBeLessThan(townRadius(w.towns[b].pop));
+    const cash = w.econ.cash;
+    const line = must(buildLink(w, plan));
+    expect(w.vehiclesOn(line.id).length).toBe(1);
+    expect(cash - w.econ.cash).toBeCloseTo(plan.total, -3);
+    // Planning the same two towns again reuses both stations and needs no new track.
+    const again = planLink(w, 'rail', { kind: 'town', id: a }, { kind: 'town', id: b });
+    expect(again.ends.map((e) => e.stop)).toEqual(line.stops);
+    expect(again.wayCost).toBe(0);
+    expect(again.note).toBeTruthy();
+    // A farm end carries cargo, and says where its grain should go.
+    const farm = w.industries.find((i) => i.kind === 'farm')!;
+    const toTown = planLink(w, 'road', { kind: 'industry', id: farm.id }, { kind: 'town', id: a });
+    expect(toTown.carries).toBe('cargo');
+    expect(toTown.note).toMatch(/Food plant|food/i);
+    const plant = w.industries.find((i) => i.accepts === 'grain')!;
+    const chain = planLink(w, 'road', { kind: 'industry', id: farm.id }, { kind: 'industry', id: plant.id });
+    expect(chain.ok).toBe(true);
+    expect(chain.note).toBeUndefined();
+    expect(planLink(w, 'rail', { kind: 'town', id: a }, { kind: 'town', id: a }).ok).toBe(false);
+  });
+
+  it('earns the first fare within half a minute, then walks the player through the opening', async () => {
+    const { GREATER } = await import('../src/sim/maps/greater');
+    const { planLink, buildLink, suggestFirstLink, suggestNextTown } = await import('../src/sim/planner');
+    const { STEPS } = await import('../src/sim/progress');
+    const w = new World(GREATER, 2);
+    expect(w.progress.step).toBe(0);
+    expect(w.desk.offers.length).toBe(0);
+    const [a, b] = suggestFirstLink(w);
+    const line = must(buildLink(w, planLink(w, 'rail', { kind: 'town', id: a }, { kind: 'town', id: b })));
+    let t = 0;
+    while (w.delivered === 0 && t < 30) {
+      w.step(1 / 60);
+      t += 1 / 60;
+    }
+    expect(w.delivered).toBeGreaterThan(0);
+    expect(w.econ.month.fares).toBeGreaterThan(5000);
+    w.step(0.5);
+    expect(w.progress.step).toBe(2);
+    const cash = w.econ.cash;
+    must(w.addVehicle(line.id, 'pax'));
+    w.step(0.5);
+    expect(w.progress.step).toBe(3);
+    expect(w.econ.cash).toBeCloseTo(cash - w.vehicles[1].type.price + STEPS[2].reward, -4);
+    // Contracts open with an easy starter on a town the line serves.
+    expect(w.progress.has('contracts')).toBe(true);
+    const starter = w.desk.offers[0];
+    expect([a, b]).toContain(starter.town);
+    expect(w.desk.accept(w, starter.id)).toBeNull();
+    w.step(0.5);
+    expect(w.progress.step).toBe(4);
+    // Linking a third town from a served one extends the line: no new train needed.
+    const [from, to] = suggestNextTown(w)!;
+    const ext = planLink(w, 'rail', { kind: 'town', id: from }, { kind: 'town', id: to });
+    expect(ext.extend).toBe(line.id);
+    expect(ext.ok).toBe(true);
+    must(buildLink(w, ext));
+    expect(line.stops.length).toBe(3);
+    w.step(0.5);
+    expect(w.progress.done).toBe(true);
+  });
+
+  it('keeps advanced systems off until they switch on, one at a time', () => {
+    const w = new World(VALLEY, 6);
+    const a = must(w.placeStop('road', w.towns[0].center));
+    const b = must(w.placeStop('road', w.towns[3].center));
+    const line = must(w.commitLine(null, 'road', [a.id, b.id], false));
+    for (let i = 0; i < 6; i++) must(w.addVehicle(line.id, 'pax'));
+    for (const x of w.vehicles) x.bornAt = -30 * 12 * CONFIG.monthSeconds;
+    const unlocked: string[] = [];
+    for (let m = 0; m < 31; m++) {
+      runMonths(w, 1);
+      if (!w.progress.has('ratings')) expect(a.rating).toBe(CONFIG.rating.start);
+      if (!w.progress.has('breakdowns')) expect(w.vehicles.every((x) => x.breakdowns === 0)).toBe(true);
+      if (!w.progress.has('cycle')) expect(w.cycle).toBeNull();
+      for (const f of w.progress.unlocked) if (!unlocked.includes(f)) unlocked.push(f);
+    }
+    expect(unlocked).toEqual(['contracts', 'ratings', 'breakdowns', 'cycle']);
+    expect(w.vehicles.some((x) => x.breakdowns > 0)).toBe(true);
+    const back = must(World.load(VALLEY, w.save()) ?? 'unreadable save');
+    expect(back.progress.unlocked).toEqual(w.progress.unlocked);
+  });
+
+  it('switches everything on for a company saved before the guided opening', () => {
+    const w = new World(VALLEY, 9);
+    runMonths(w, 2, sensible);
+    const d = JSON.parse(w.save());
+    const { progress, ...rest } = d;
+    const v5 = { ...rest, v: 5, desk: { ...d.desk, opened: undefined } };
+    const back = must(World.load(VALLEY, JSON.stringify(v5)) ?? 'v5 save refused');
+    expect(back.progress.done).toBe(true);
+    expect(back.progress.has('breakdowns')).toBe(true);
+    expect(back.desk.opened).toBe(true);
   });
 });

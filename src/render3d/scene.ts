@@ -814,6 +814,11 @@ export class Renderer3D {
     this.puffs.material.uniforms.uColor.value.set(0xf0f0f0).lerp(new Color(0x6c7688), this.night);
   }
 
+  /** Start the day cycle at morning (a new game should not open into the night). */
+  morning(): void {
+    this.dayClock = DAY_SECONDS * 0.06;
+  }
+
   /** Float "+$" up from a place on the map (see Overlay.pop). */
   pop(key: string, p: Vec2, amount: number, big = false): void {
     this.overlay.pop(key, p, amount, big);
@@ -835,7 +840,7 @@ export class Renderer3D {
     this.syncLines(world, editor);
     this.syncGhost(world, editor);
     const running = world.time !== this.lastSim;
-    const simDt = running && this.lastSim >= 0 ? Math.min(0.5, world.time - this.lastSim) : 0;
+    const simDt = running && this.lastSim >= 0 ? Math.max(0, Math.min(0.5, world.time - this.lastSim)) : 0;
     this.lastSim = world.time;
     if (simDt > 0) this.adapt(dt);
     this.lighting(simDt);

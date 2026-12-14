@@ -58,6 +58,8 @@ export class ContractDesk {
   failed = 0;
   goalsDone: string[] = [];
   rng: Rng;
+  /** Contracts switch on during the guided opening; until then the board stays empty. */
+  opened = false;
   private nextId = 1;
 
   constructor(seed: number) {
@@ -138,6 +140,7 @@ export class ContractDesk {
         w.events.push({ type: 'contract', contract: c.id, ok: false, amount: -c.penalty });
       }
     }
+    if (!this.opened) return this.checkGoals(w);
     this.list = this.list.filter((c) => c.state !== 'offer' || c.until > m);
     // Keep a short record of finished contracts.
     const finished = this.list.filter((c) => c.state === 'done' || c.state === 'failed');
@@ -149,7 +152,35 @@ export class ContractDesk {
     this.checkGoals(w);
   }
 
-  /** Fill the offer board (at the start of a game). */
+  /** Switch contracts on: an easy starter on a town the player already serves, then a full board. */
+  open(w: World): void {
+    if (this.opened) return;
+    this.opened = true;
+    const served = [...w.servedTowns()].map((id) => w.towns[id]);
+    const town = (served.length ? served : w.towns).reduce((a, b) => (b.pop > a.pop ? b : a));
+    const amount = 300;
+    this.list.push({
+      id: this.nextId++,
+      kind: 'pax',
+      what: 'pax',
+      mode: null,
+      town: town.id,
+      town2: -1,
+      industry: -1,
+      amount,
+      progress: 0,
+      reward: 80_000,
+      penalty: 0,
+      months: 4,
+      state: 'offer',
+      until: w.month + OFFER_MONTHS,
+      title: `${amount} passengers to ${town.name}`,
+      detail: `Passengers arriving at any stop in ${town.name} count. Your line already goes there.`,
+    });
+    this.fill(w);
+  }
+
+  /** Fill the offer board (when contracts open). */
   fill(w: World): void {
     for (let k = 0; k < MAX_OFFERS * 3 && this.offers.length < MAX_OFFERS; k++) this.offer(w, false);
   }
@@ -297,7 +328,7 @@ export class ContractDesk {
   }
 
   save(): unknown {
-    return { list: this.list, done: this.done, failed: this.failed, goalsDone: this.goalsDone, rng: this.rng.state, nextId: this.nextId };
+    return { list: this.list, done: this.done, failed: this.failed, goalsDone: this.goalsDone, rng: this.rng.state, nextId: this.nextId, opened: this.opened };
   }
 
   load(d: any): void {
@@ -307,6 +338,7 @@ export class ContractDesk {
     this.goalsDone = d.goalsDone;
     this.rng.state = d.rng;
     this.nextId = d.nextId;
+    this.opened = d.opened ?? true;
   }
 }
 

@@ -22,11 +22,13 @@ export class Audio {
     this.master.connect(this.ctx.destination);
   }
 
-  private tone(freq: number, at: number, dur: number, gain: number): void {
+  private lastCoin = 0;
+
+  private tone(freq: number, at: number, dur: number, gain: number, type: OscillatorType = 'sine'): void {
     if (!this.ctx || !this.master || this.muted) return;
     const o = this.ctx.createOscillator();
     const g = this.ctx.createGain();
-    o.type = 'sine';
+    o.type = type;
     o.frequency.value = freq;
     g.gain.setValueAtTime(0, at);
     g.gain.linearRampToValueAtTime(gain, at + 0.01);
@@ -62,6 +64,52 @@ export class Audio {
     if (!this.ctx) return;
     const at = this.ctx.currentTime + 0.05;
     [261.63, 329.63, 392, 523.25].forEach((f, i) => this.tone(f, at + i * 0.04, 1.6, 0.3));
+  }
+
+  /** A short burst of filtered noise: a thump, a puff of steam. */
+  private noise(at: number, dur: number, gain: number, freq: number): void {
+    if (!this.ctx || !this.master || this.muted) return;
+    const n = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, n, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = freq;
+    const g = this.ctx.createGain();
+    g.gain.value = gain;
+    src.connect(f).connect(g).connect(this.master);
+    src.start(at);
+  }
+
+  /** A fare or freight payment: a light two-note coin, never more than a few a second. */
+  coin(): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (t - this.lastCoin < 0.12) return;
+    this.lastCoin = t;
+    this.tone(1318.5, t, 0.09, 0.12, 'triangle');
+    this.tone(1975.5, t + 0.06, 0.22, 0.1, 'triangle');
+  }
+
+  /** Something was built: a soft thump and a rising pair. */
+  build(): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + 0.02;
+    this.noise(t, 0.18, 0.5, 500);
+    this.tone(392, t + 0.05, 0.3, 0.25, 'triangle');
+    this.tone(587.33, t + 0.13, 0.45, 0.22, 'triangle');
+  }
+
+  /** A goal reached: a quick major arpeggio ending on a held chord. */
+  fanfare(): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + 0.03;
+    [523.25, 659.25, 783.99].forEach((f, i) => this.tone(f, t + i * 0.09, 0.3, 0.28, 'triangle'));
+    [523.25, 659.25, 783.99, 1046.5].forEach((f) => this.tone(f, t + 0.3, 1.4, 0.16, 'sine'));
+    this.tone(1046.5, t + 0.3, 0.9, 0.1, 'triangle');
   }
 
   gameOver(): void {

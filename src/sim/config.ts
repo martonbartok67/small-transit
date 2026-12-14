@@ -83,6 +83,8 @@ export const CONFIG = {
   breakdown: { perYear: 0.25, perYearOfAge: 0.3, seconds: 6 },
   /** Booms and recessions: a chance each month (after the first year) of a spell that scales demand and output. */
   cycle: { chance: 0.035, boom: 1.25, slump: 0.72, minMonths: 6, maxMonths: 14 },
+  /** A stop joining its first line opens with this many months of passengers already waiting. */
+  primeMonths: 0.5,
   /** With full load on, a vehicle waits at the first stop until full, but never longer than this. */
   fullLoadMaxMonths: 1,
 };
