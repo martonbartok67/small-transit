@@ -8,7 +8,7 @@ Every item gets a status, with one line saying why.
 Small Transit is a free browser game (a PWA). It has no business entity behind it, no accounts, no payments, and no data leaves the device.
 
 Last pass: 14 Dec 2026. Checked by:
-- `npm test` (39 tests).
+- `npm test` (40 tests).
 - `npm run build`.
 - Headless Chromium screenshots at 360×740, 390×844 and 768×1024 of: the title, new company (error, loading and success states), the game, and settings.
 
@@ -21,6 +21,7 @@ Last pass: 14 Dec 2026. Checked by:
 | Hick: at most 3 choices per decision | Apply | Region has 2 choices, difficulty 3, graphics 3 (cut from 4: Balanced was dropped, and old saves move to Auto). Settings and How to play left the title stack and became corner icons. |
 | Hick: in-game Menu hub (8 tiles) and toolbar | Apply | The toolbar has five buttons: Explore, New line, Tools, Lines, Menu. The precise tools (Station, Road stop, Demolish) moved behind Tools. The Menu hub stays at 8 tiles: it is navigation players return to often, so findability beats a cap. |
 | First session: always say what to do next | Apply | A five-step guided opening in the goal pill, with a coach mark (pulsing ring and bubble) on the exact button or town to tap. After it, the pill shows the most useful next action and acts on tap. Advanced systems unlock one at a time with a short intro card. Checked by a scripted phone run from the title to step 5. |
+| Building on a phone: few taps, big targets, undo | Apply | New line builds a whole line in two taps (stops, route, first vehicle, one Build button with the cost broken down). Towns are tappable anywhere in town or on their label. Tapping the same town twice plans a bus loop. Cancel sits on every builder card, and Undo stays in the toast for 8 seconds after building, with a full refund. The drag-to-connect tools stay behind Tools for precise work. |
 | Celebrate progress | Apply | Each step ends with a celebration card (burst, amount earned, step count), a chime and a vibration. Deliveries play a soft coin sound. |
 | Von Restorff: highlight the recommended choice | Apply | Greater Valley carries a "Recommended" tag. Standard difficulty and Auto graphics say "Recommended". The selected choice is shown in accent colour. |
 | Fitts: big targets near the thumb | Apply | Top bar buttons went from 36 to 44px. CTAs are 58 to 62px tall at the bottom of the screen. The toolbar sits at the thumb. Help page dots are hidden under 420px wide, because Back and Next do the same job with bigger targets. |

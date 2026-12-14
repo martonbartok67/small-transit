@@ -143,7 +143,10 @@ export function coach(w: World, ui: UiState): Coach | null {
     const pr = pair(w);
     if (!pr) return null;
     const [a, b] = pr;
-    const want = ui.linkA ? b : a;
+    const picked = ui.linkA?.kind === 'town' ? ui.linkA.id : ui.linkA ? -2 : -1;
+    // Off the suggested path (another place picked): let the player carry on without a mark.
+    if (picked === -2 || (picked >= 0 && picked !== a && picked !== b)) return null;
+    const want = picked === a ? b : picked === b ? a : a;
     const t = w.towns[want];
     return { text: ui.linkA ? `Now tap ${t.name}` : `Tap ${t.name}`, at: t.center };
   }

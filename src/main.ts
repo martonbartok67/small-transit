@@ -174,7 +174,7 @@ const editor = new Editor(() => world, cam, {
     // Keep both ends of the line being planned in view.
     // Wait a frame so the plan card is laid out and the map band above it is known.
     const plan = editor.plan;
-    if (plan) setTimeout(() => editor.plan === plan && frameView([plan.ends[0].pos, plan.ends[1].pos]), 60);
+    if (plan) setTimeout(() => editor.plan === plan && frameView(plan.ends.map((e) => e.pos)), 60);
     else if (editor.linkA && !world.progress.done) {
       const [a, b] = suggestFirstLink(world);
       const other = editor.linkA.kind === 'town' && editor.linkA.id === b ? a : b;
@@ -217,17 +217,40 @@ function frameView(points: Vec2[]): void {
 function buildPlan(): void {
   const plan = editor.plan;
   if (!plan) return;
+  const before = world.save();
   const r = buildLink(world, plan);
   if (typeof r === 'string') {
     hud.toast(r, 2600, true);
     return;
   }
+  undo = { json: before, until: performance.now() + UNDO_MS };
   audio.build();
   buzz([10, 40, 20]);
   const extended = plan.extend !== null;
   editor.clearLink();
   editor.tool = 'select';
-  hud.toast(extended ? `${r.name} now runs to ${plan.ends[1].name}.` : `${r.name} is open. Its first ${plan.mode === 'rail' ? (plan.carries === 'pax' ? 'train' : 'freight train') : plan.carries === 'pax' ? 'bus' : 'truck'} is on its way.`, 3200);
+  const what = plan.mode === 'rail' ? (plan.carries === 'pax' ? 'train' : 'freight train') : plan.carries === 'pax' ? 'bus' : 'truck';
+  hud.toast(extended ? `${r.name} now runs to ${plan.ends[1].name}.` : `${r.name} is open. Its first ${what} is on its way.`, UNDO_MS, false, { label: 'Undo', act: 'undo' });
+}
+
+/** A few seconds after building, the whole purchase can be taken back. */
+const UNDO_MS = 8000;
+let undo: { json: string; until: number } | null = null;
+function undoBuild(): void {
+  if (!undo || performance.now() > undo.until) {
+    undo = null;
+    hud.toast('Too late to undo. Delete the line from its sheet instead.', 2600, true);
+    return;
+  }
+  const back = World.load(world.map, undo.json);
+  undo = null;
+  if (!back) return;
+  world = back;
+  editor.cancel();
+  editor.clearLink();
+  hud.openSheet(null);
+  hud.toast('Undone. Everything was refunded.', 2200);
+  buzz(10);
 }
 
 let speedBeforeModal = 1;
@@ -269,6 +292,19 @@ const hud = new Hud(document.getElementById('hud')!, {
     }
   },
   sheetChanged: (s) => (editor.selectedLine = s?.kind === 'line' ? s.id : -1),
+  undo: () => undoBuild(),
+  linkFrom: (p) => {
+    editor.tool = 'link';
+    editor.clearLink();
+    editor.linkA = p;
+    // Cargo goes to the industry that takes it: show both.
+    if (p.kind === 'industry') {
+      const ind = world.industries[p.id];
+      const taker = world.industries.find((i) => i.accepts === ind.produces);
+      if (taker) frameView([ind.pos, taker.pos]);
+    }
+    hud.toast('Now tap where the line goes.', 2000);
+  },
   plan: (act, arg) => {
     if (act === 'build') return buildPlan();
     if (act === 'cancel') {
@@ -289,7 +325,7 @@ const hud = new Hud(document.getElementById('hud')!, {
     editor.linkMode = null;
     editor.plan = planLink(world, carriesFor(world, a, b) === 'cargo' ? 'road' : 'rail', a, b);
     const plan = editor.plan;
-    setTimeout(() => editor.plan === plan && frameView([plan.ends[0].pos, plan.ends[1].pos]), 60);
+    setTimeout(() => editor.plan === plan && frameView(plan.ends.map((e) => e.pos)), 60);
   },
   modal: (open) => {
     if (open) {

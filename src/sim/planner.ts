@@ -19,8 +19,13 @@ export interface LinkPlan {
   carries: Carries;
   a: Place;
   b: Place;
-  ends: [End, End];
-  path: Vec2[];
+  /** Stops in order (two for a link, three or four for a town bus loop). */
+  ends: End[];
+  /** Way between each pair of consecutive stops (and back to the first on a loop), for drawing. */
+  paths: Vec2[][];
+  loop: boolean;
+  /** People living within reach of the line's stops (new and existing). */
+  reach: number;
   /** Straight-line distance between the ends, world units. */
   distance: number;
   stopCost: number;
@@ -111,8 +116,8 @@ const same = (a: Place, b: Place) => a.kind === b.kind && a.id === b.id;
 export function planLink(w: World, mode: Mode, a: Place, b: Place, extend = true): LinkPlan {
   const carries = carriesFor(w, a, b);
   const vehicle = vehicleFor(mode, carries, w.date().year);
-  const base = { mode, carries, a, b, vehicle, path: [] as Vec2[], distance: 0, stopCost: 0, wayCost: 0, total: vehicle.price, extend: null, canExtend: null };
-  const fail = (reason: string, ends?: [End, End]): LinkPlan => ({
+  const base = { mode, carries, a, b, vehicle, paths: [] as Vec2[][], loop: false, reach: 0, distance: 0, stopCost: 0, wayCost: 0, total: vehicle.price, extend: null, canExtend: null };
+  const fail = (reason: string, ends?: End[]): LinkPlan => ({
     ...base,
     ends: ends ?? [
       { stop: null, pos: placePos(w, a), name: placeName(w, a) },
@@ -121,7 +126,7 @@ export function planLink(w: World, mode: Mode, a: Place, b: Place, extend = true
     ok: false,
     reason,
   });
-  if (same(a, b)) return fail('Pick two different places');
+  if (same(a, b)) return a.kind === 'town' ? planTownBus(w, a.id) : fail('Pick two different places');
   const pa = placePos(w, a);
   const pb = placePos(w, b);
   const ea = chooseEnd(w, mode, a, pb, []);
@@ -129,7 +134,7 @@ export function planLink(w: World, mode: Mode, a: Place, b: Place, extend = true
   const eb = chooseEnd(w, mode, b, pa, ea.stop === null ? [ea.pos] : []);
   if (typeof eb === 'string') return fail(eb);
   if (ea.stop !== null && ea.stop === eb.stop) return fail('Those two use the same stop');
-  const ends: [End, End] = [
+  const ends: End[] = [
     { ...ea, name: ea.name || placeName(w, a) },
     { ...eb, name: eb.name || placeName(w, b) },
   ];
@@ -149,7 +154,8 @@ export function planLink(w: World, mode: Mode, a: Place, b: Place, extend = true
   const open = ea.stop !== null ? endLine(w, mode, carries, ea.stop, eb.stop) : null;
   const ext = extend ? open : null;
   const total = stopCost + wayCost + (ext ? 0 : vehicle.price);
-  const plan: LinkPlan = { ...base, ends, path: route.path, distance, stopCost, wayCost, total, ok: true, extend: ext, canExtend: open };
+  const reach = ends.reduce((n, e) => n + reachOf(w, mode, e), 0);
+  const plan: LinkPlan = { ...base, ends, paths: [route.path], reach, distance, stopCost, wayCost, total, ok: true, extend: ext, canExtend: open };
   const dup = ea.stop !== null && eb.stop !== null && w.lines.some((l) => l.mode === mode && l.stops.length === 2 && l.stops.includes(ea.stop!) && l.stops.includes(eb.stop!));
   if (dup) plan.note = 'A line already runs here. This adds a second one.';
   if (carries === 'cargo') plan.note = cargoNote(w, a, b) ?? plan.note;
@@ -172,6 +178,56 @@ function endLine(w: World, mode: Mode, carries: Carries, stop: number, other: nu
   return null;
 }
 
+/** People an end reaches: a stop's residents, or who a new stop there would reach. */
+function reachOf(w: World, mode: Mode, e: End): number {
+  return e.stop !== null ? (w.stopById(e.stop)?.residents ?? 0) : w.catchPreview(mode, e.pos).residents;
+}
+
+/**
+ * Tapping one town twice plans a bus loop around it: three or four road stops on its streets,
+ * spread over its districts, and the first bus. Cheap, and quick to earn from.
+ */
+export function planTownBus(w: World, town: number): LinkPlan {
+  const t = w.towns[town];
+  const place: Place = { kind: 'town', id: town };
+  const vehicle = vehicleFor('road', 'pax', w.date().year);
+  const r = townRadius(t.pop) * 0.5;
+  const ends: End[] = [];
+  const taken: Vec2[] = [];
+  for (const k of [0, 1, 2, 3]) {
+    const a = (k * Math.PI) / 2 + Math.PI / 4;
+    const at = { x: t.center.x + Math.cos(a) * r, y: t.center.y + Math.sin(a) * r };
+    const have = w.stops.find((s) => s.mode === 'road' && dist(s.pos, at) < r * 0.5);
+    if (have && !ends.some((e) => e.stop === have.id)) {
+      ends.push({ stop: have.id, pos: have.pos, name: have.name });
+      continue;
+    }
+    const e = chooseSpot(w, 'road', at, t.center, taken, 0, { at: t.center, r: townRadius(t.pop) * 0.85 });
+    if (!e || ends.some((x) => dist(x.pos, e.pos) < CONFIG.stop.road.minSpacing)) continue;
+    taken.push(e.pos);
+    ends.push({ ...e, name: `${t.name} ${['east', 'south', 'west', 'north'][k]}` });
+  }
+  const base = { mode: 'road' as Mode, carries: 'pax' as Carries, a: place, b: place, vehicle, loop: true, extend: null, canExtend: null, distance: r * 2 };
+  if (ends.length < 3) return { ...base, ends, paths: [], reach: 0, stopCost: 0, wayCost: 0, total: vehicle.price, ok: false, reason: `No room for a bus loop in ${t.name}` };
+  const paths: Vec2[][] = [];
+  let way = 0;
+  for (let i = 0; i < ends.length; i++) {
+    const r2 = w.routeBetween('road', ends[i].pos, ends[(i + 1) % ends.length].pos);
+    paths.push(r2.path);
+    way += r2.cost;
+  }
+  const stopCost = ends.filter((e) => e.stop === null).length * CONFIG.stop.road.price;
+  const wayCost = Math.round(way);
+  const total = stopCost + wayCost + vehicle.price;
+  const reach = ends.reduce((n, e) => n + reachOf(w, 'road', e), 0);
+  const plan: LinkPlan = { ...base, ends, paths, reach, stopCost, wayCost, total, ok: true, note: `A bus loop around ${t.name}: cheap, and quick to earn from.` };
+  if (total > w.econ.cash) {
+    plan.ok = false;
+    plan.reason = `Need ${money(total)}, you have ${money(w.econ.cash)}`;
+  }
+  return plan;
+}
+
 /** Warn when the cargo picked up at one end is not taken at the other. */
 function cargoNote(w: World, a: Place, b: Place): string | undefined {
   const ind = (p: Place) => (p.kind === 'industry' ? w.industries[p.id] : undefined);
@@ -188,7 +244,7 @@ function cargoNote(w: World, a: Place, b: Place): string | undefined {
 
 /** Build a plan: stops, the line and its first vehicle. Returns the new line, or why it failed. */
 export function buildLink(w: World, plan: LinkPlan): Line | string {
-  const fresh = planLink(w, plan.mode, plan.a, plan.b, plan.extend !== null);
+  const fresh = plan.loop ? planTownBus(w, plan.a.id) : planLink(w, plan.mode, plan.a, plan.b, plan.extend !== null);
   if (!fresh.ok) return fresh.reason ?? 'Cannot build that';
   const ids: number[] = [];
   for (const e of fresh.ends) {
@@ -206,7 +262,7 @@ export function buildLink(w: World, plan: LinkPlan): Line | string {
     const stops = ext.stops[0] === ids[0] ? [ids[1], ...ext.stops] : [...ext.stops, ids[1]];
     return w.commitLine(ext.id, ext.mode, stops, false);
   }
-  const line = w.commitLine(null, fresh.mode, ids, false);
+  const line = w.commitLine(null, fresh.mode, ids, fresh.loop);
   if (typeof line === 'string') return line;
   w.addVehicle(line.id, fresh.carries);
   return line;
