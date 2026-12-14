@@ -64,7 +64,7 @@ Last pass: 13 Dec 2026. Checked by:
 | Meta title and description of 160 characters or less | Apply | Title: "Small Transit: railway and road tycoon". The description is 139 characters. The 404 page has its own. |
 | OG image 1200×630 | Apply | `public/small-transit-railway-tycoon-og.jpg`: a render of the title screen, 1200×630, 146 KB, with `og:image:alt`, plus `og:*` and `twitter:card` tags. |
 | Absolute `og:image` and `og:url` | Deferred | Some scrapers need absolute URLs. This waits on the production domain. |
-| Favicon | Apply | Already there: SVG, 32px PNG, apple-touch icon and manifest icons. |
+| Favicon | Apply | Already there: SVG, 32px PNG, apple-touch icon and manifest icons. The maskable icon (`icon-maskable.svg` and its 512px PNG) shrinks the train and bus to 72% so they sit inside the 80% safe circle Android crops to. |
 | Real reviews linked to Google Business Profile | Skip | There is no business and no profile. Showing reviews would also need a statement on how they are verified (EU Omnibus rules). |
 | Search Console, sitemap, robots.txt | Deferred | All three need the production domain. With one page, the sitemap is a single URL. |
 | Analytics | Skip | Deliberately none. No tracking means no consent banner and no data leaving the device. |
