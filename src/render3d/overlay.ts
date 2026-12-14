@@ -2,6 +2,8 @@ import { THEME, type Layer } from '../render/renderer';
 import { CARGO_LABEL, CONFIG } from '../sim/config';
 import type { Vec2 } from '../sim/geom';
 import { money, type World } from '../sim/world';
+import { linked } from '../sim/contracts';
+import { dist } from '../sim/geom';
 import type { Camera } from '../ui/camera';
 import { lineHandles, type Editor } from '../ui/editor';
 import type { HeightField } from './height';
@@ -82,11 +84,13 @@ export class Overlay {
   }
 
   draw(world: World, editor: Editor, cam: Camera, layer: Layer, now: number, labels = true): void {
+    this.clock = now;
     this.cam = cam;
     this.w = cam.canvas.w;
     this.h = cam.canvas.h;
     if (layer === 'coverage') this.coverage(world);
     if (layer === 'cargo') this.cargo(world, now);
+    if (layer === 'demand') this.demand(world, now);
     if (editor.tool === 'rail' || editor.tool === 'road' || layer === 'cargo') this.reach(world, editor.tool === 'road' ? 'road' : 'rail');
     const pv = editor.preview();
     this.lines(world, editor, layer, pv?.lineId ?? null);
@@ -97,6 +101,8 @@ export class Overlay {
     this.ghost(world, editor);
     this.stopMarkers(world, now);
     if (labels) this.labels(world);
+    // Money pops last: they float over the labels.
+    this.drawPops(now);
   }
 
   private coverage(world: World): void {
@@ -302,6 +308,20 @@ export class Overlay {
     this.ring(g.pos, CONFIG.stop[g.mode].catchment);
     ctx.fill();
     ctx.stroke();
+    // The houses it would reach: bright for people with no stop yet, faint for those already served.
+    const r = CONFIG.stop[g.mode].catchment;
+    for (const fresh of [false, true]) {
+      ctx.fillStyle = fresh ? '#9dffb4' : 'rgba(255,255,255,0.45)';
+      ctx.beginPath();
+      for (const h of world.houses) {
+        if (h.stop < 0 !== fresh || Math.abs(h.pos.x - g.pos.x) > r || Math.abs(h.pos.y - g.pos.y) > r || dist(h.pos, g.pos) > r) continue;
+        const s = this.shows(h.pos, this.hf().at(h.pos.x, h.pos.y) + 4, 10);
+        if (!s) continue;
+        const d = Math.max(1.5, Math.min(4, 5 * this.cam.scaleAt(h.pos)));
+        ctx.rect(s.x - d, s.y - d, d * 2, d * 2);
+      }
+      ctx.fill();
+    }
     const at = this.shows(g.pos, this.hf().at(g.pos.x, g.pos.y) + 2, 40);
     const cur = this.shows(editor.cursor, this.hf().at(editor.cursor.x, editor.cursor.y), 40);
     if (at && cur && Math.hypot(at.x - cur.x, at.y - cur.y) > 6) {
@@ -315,24 +335,162 @@ export class Overlay {
     }
     if (at) {
       const price = money(CONFIG.stop[g.mode].price);
-      this.tag(g.ok ? `${g.mode === 'rail' ? 'Station' : 'Stop'} ${price}` : g.reason ?? '', at.x + 22, at.y - 34, g.ok ? 'rgba(20,25,28,0.92)' : THEME.bad);
+      let sub: string | null = null;
+      if (g.ok) {
+        const c = world.catchPreview(g.mode, g.pos);
+        const parts: string[] = [];
+        if (c.residents > 0) parts.push(`${c.residents.toLocaleString('en-US')} people${c.fresh < c.residents ? `, ${c.fresh.toLocaleString('en-US')} new` : ''}`);
+        if (c.industries.length) parts.push(c.industries.map((i) => i.name).join(', '));
+        sub = parts.length ? parts.join(' · ') : 'Reaches nobody here';
+      }
+      this.tag(g.ok ? `${g.mode === 'rail' ? 'Station' : 'Stop'} ${price}` : g.reason ?? '', at.x + 22, at.y - 34, g.ok ? 'rgba(20,25,28,0.92)' : THEME.bad, sub);
     }
-    void world;
   }
 
-  private tag(text: string, x: number, y: number, bg: string): void {
+  private tag(text: string, x: number, y: number, bg: string, sub: string | null = null): void {
     const ctx = this.ctx;
     ctx.font = '600 12px system-ui, sans-serif';
-    const w = ctx.measureText(text).width + 16;
-    const h = 24;
+    let w = ctx.measureText(text).width + 16;
+    ctx.font = '600 11px system-ui, sans-serif';
+    if (sub) w = Math.max(w, ctx.measureText(sub).width + 16);
+    const h = sub ? 38 : 24;
+    // Keep the tag on screen.
+    x = Math.max(8, Math.min(x, this.w - w - 8));
     ctx.fillStyle = bg;
     ctx.beginPath();
-    ctx.roundRect(x, y - h / 2, w, h, h / 2);
+    ctx.roundRect(x, y - h / 2, w, h, sub ? 10 : h / 2);
     ctx.fill();
     ctx.fillStyle = THEME.label;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, x + 8, y + 0.5);
+    ctx.font = '600 12px system-ui, sans-serif';
+    ctx.fillText(text, x + 8, sub ? y - 7 : y + 0.5);
+    if (sub) {
+      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.fillStyle = '#9dffb4';
+      ctx.fillText(sub, x + 8, y + 9);
+    }
+  }
+
+  // ---------- money pops ----------
+
+  private clock = 0;
+  private pops: { key: string; p: Vec2; amount: number; t: number; big: boolean }[] = [];
+
+  /** Float "+$" up from where money was earned. Payments at the same place moments apart add up. */
+  pop(key: string, p: Vec2, amount: number, big = false): void {
+    if (!big && amount < 1) return;
+    // Timed on the frame clock draw() receives, so pops age with the frames that show them.
+    const now = this.clock;
+    const hit = this.pops.find((x) => x.key === key && now - x.t < 700);
+    if (hit) {
+      hit.amount += amount;
+      return;
+    }
+    this.pops.push({ key, p, amount, t: now, big });
+    if (this.pops.length > 40) this.pops.shift();
+  }
+
+  private drawPops(now: number): void {
+    const ctx = this.ctx;
+    const LIFE = 1800;
+    this.pops = this.pops.filter((x) => now - x.t < (x.big ? LIFE * 1.6 : LIFE));
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (const x of this.pops) {
+      const life = x.big ? LIFE * 1.6 : LIFE;
+      const k = (now - x.t) / life;
+      const s = this.shows(x.p, this.hf().at(x.p.x, x.p.y) + 30, 40);
+      if (!s) continue;
+      const rise = (1 - Math.pow(1 - k, 3)) * (x.big ? 60 : 36);
+      ctx.globalAlpha = k < 0.6 ? Math.min(1, k * 8) : 1 - (k - 0.6) / 0.4;
+      ctx.font = x.big ? '800 20px system-ui, sans-serif' : '800 13px system-ui, sans-serif';
+      const text = `${x.amount < 0 ? '' : '+'}${money(x.amount)}`;
+      ctx.lineWidth = x.big ? 5 : 4;
+      ctx.strokeStyle = 'rgba(14,19,23,0.85)';
+      ctx.strokeText(text, s.x, s.y - rise);
+      ctx.fillStyle = x.amount < 0 ? '#ff8a73' : x.big ? '#ffd27a' : '#f6e7a8';
+      ctx.fillText(text, s.x, s.y - rise);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---------- demand layer ----------
+
+  /**
+   * Where passengers are waiting to go (amber arcs, as thick as the crowd, moving toward where they
+   * want to be), and the town pairs with the most potential that no line joins yet (dashed).
+   */
+  private demand(world: World, now: number): void {
+    const ctx = this.ctx;
+    ctx.fillStyle = 'rgba(14,19,23,0.35)';
+    ctx.fillRect(0, 0, this.w, this.h);
+    ctx.lineCap = 'round';
+    // Untapped potential: a gravity score between towns no line joins.
+    const pairs: { a: Vec2; b: Vec2; score: number; label: string }[] = [];
+    for (const a of world.towns) {
+      for (const b of world.towns) {
+        if (b.id <= a.id) continue;
+        const d = dist(a.center, b.center);
+        if (d > 4200 || linked(world, 'rail', a.id, b.id) || linked(world, 'road', a.id, b.id)) continue;
+        pairs.push({ a: a.center, b: b.center, score: (a.pop * b.pop) / Math.pow(Math.max(600, d), CONFIG.gravityExponent * 1.5), label: `${a.name}–${b.name}` });
+      }
+    }
+    pairs.sort((x, y) => y.score - x.score);
+    const top = pairs.slice(0, 6);
+    const max = top[0]?.score ?? 1;
+    ctx.setLineDash([10, 10]);
+    ctx.lineDashOffset = -now / 60;
+    for (const [i, q] of top.entries()) {
+      const k = q.score / max;
+      ctx.strokeStyle = `rgba(255,255,255,${0.35 + 0.45 * k})`;
+      ctx.lineWidth = 2 + 4 * k;
+      this.arc(q.a, q.b, 0.12);
+      ctx.stroke();
+      if (i < 3) {
+        const mid = arcMid(q.a, q.b, 0.12);
+        const m = this.shows(mid, Math.max(this.hf().at(mid.x, mid.y), 0) + 12, 0);
+        if (m) {
+          ctx.setLineDash([]);
+          this.tag(q.label, m.x - 40, m.y, 'rgba(20,25,28,0.9)', i === 0 ? 'Most potential, no line yet' : 'No line yet');
+          ctx.setLineDash([10, 10]);
+        }
+      }
+    }
+    // Passengers waiting now, by where they want to go.
+    const flows = new Map<string, { a: Vec2; b: Vec2; n: number }>();
+    for (const s of world.stops) {
+      for (const k in s.waiting) {
+        const bar = k.indexOf('|');
+        if (k.slice(0, bar) !== 'pax') continue;
+        const dest = world.stopById(Number(k.slice(bar + 1)));
+        if (!dest) continue;
+        const key = `${s.id}>${dest.id}`;
+        const f = flows.get(key) ?? { a: s.pos, b: dest.pos, n: 0 };
+        f.n += s.waiting[k];
+        flows.set(key, f);
+      }
+    }
+    ctx.setLineDash([14, 10]);
+    ctx.lineDashOffset = -now / 25;
+    for (const f of flows.values()) {
+      if (f.n < 1) continue;
+      ctx.strokeStyle = 'rgba(242,164,58,0.9)';
+      ctx.lineWidth = Math.min(16, 2 + Math.sqrt(f.n) * 0.9);
+      this.arc(f.a, f.b, 0.2);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+  }
+
+  /** A gentle curve from a to b over the ground, bowed to the side by `bow` of its length. */
+  private arc(a: Vec2, b: Vec2, bow: number): void {
+    const pts: Vec2[] = [];
+    for (let i = 0; i <= 24; i++) pts.push(arcPoint(a, b, bow, i / 24));
+    this.ctx.beginPath();
+    this.path(pts, 12, (p) => Math.max(this.hf().at(p.x, p.y), 0) + 12);
   }
 
   /** A pulsing red dot over every stop that is turning people away. */
@@ -489,3 +647,15 @@ export class Overlay {
     for (const k of this.fade.keys()) if (!live.has(k)) this.fade.delete(k);
   }
 }
+
+function arcPoint(a: Vec2, b: Vec2, bow: number, t: number): Vec2 {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const off = Math.sin(Math.PI * t) * bow;
+  return { x: a.x + dx * t - dy * off, y: a.y + dy * t + dx * off };
+}
+
+function arcMid(a: Vec2, b: Vec2, bow: number): Vec2 {
+  return arcPoint(a, b, bow, 0.5);
+}
+

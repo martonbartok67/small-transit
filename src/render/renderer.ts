@@ -49,7 +49,7 @@ export const THEME = {
 };
 
 /** What the map emphasises: line colours, nothing, house coverage, or cargo flows. */
-export type Layer = 'lines' | 'plain' | 'coverage' | 'cargo';
+export type Layer = 'lines' | 'plain' | 'coverage' | 'cargo' | 'demand';
 
 const LOUPE_R = 64;
 const LOUPE_ZOOM = 1.8;

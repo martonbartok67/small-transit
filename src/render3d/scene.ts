@@ -1,3 +1,4 @@
+import type { Vec2 } from '../sim/geom';
 import {
   ACESFilmicToneMapping,
   BoxGeometry,
@@ -811,6 +812,11 @@ export class Renderer3D {
     if (this.lamps) this.lamps.heads.color.set(0x555a60).lerp(new Color(0xffe2a0), smooth(0.3, 0.7, this.night));
     if (this.lampGlow) (this.lampGlow.material as PointsMaterial).opacity = smooth(0.35, 0.8, this.night) * 0.75;
     this.puffs.material.uniforms.uColor.value.set(0xf0f0f0).lerp(new Color(0x6c7688), this.night);
+  }
+
+  /** Float "+$" up from a place on the map (see Overlay.pop). */
+  pop(key: string, p: Vec2, amount: number, big = false): void {
+    this.overlay.pop(key, p, amount, big);
   }
 
   draw(world: World, editor: Editor, now: number): void {

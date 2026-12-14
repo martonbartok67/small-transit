@@ -454,7 +454,13 @@ function frame(now: number) {
       persist();
     } else if (ev.type === 'news') {
       hud.toast(ev.news.text, ev.news.tone === 'info' ? 3000 : 4000, ev.news.tone === 'bad');
+    } else if (ev.type === 'deliver') {
+      const st = world.stopById(ev.stop);
+      if (st && renderer instanceof Renderer3D) renderer.pop(`s${st.id}`, st.pos, ev.amount);
     } else if (ev.type === 'contract') {
+      const c = world.desk.list.find((x) => x.id === ev.contract);
+      const at = c ? (c.industry >= 0 ? world.industries[c.industry].pos : world.towns[c.town].center) : null;
+      if (at && renderer instanceof Renderer3D) renderer.pop(`c${ev.contract}`, at, ev.amount, true);
       if (ev.ok) audio.weekEnd();
       buzz(ev.ok ? [20, 40, 20, 40, 60] : [60, 80, 60]);
     } else if (ev.type === 'rank') {

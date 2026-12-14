@@ -564,6 +564,26 @@ export class World {
     return out;
   }
 
+  /** Who a stop at `pos` would reach: residents (and how many have no stop yet) and industries. Cached per spot. */
+  catchPreview(mode: Mode, pos: Vec2): { residents: number; fresh: number; industries: Industry[] } {
+    const key = `${mode}|${Math.round(pos.x)}|${Math.round(pos.y)}|${this.catchVersion}`;
+    if (this.previewCache?.key === key) return this.previewCache.value;
+    const r = CONFIG.stop[mode].catchment;
+    let residents = 0;
+    let fresh = 0;
+    for (const h of this.houses) {
+      if (Math.abs(h.pos.x - pos.x) > r || Math.abs(h.pos.y - pos.y) > r || dist(h.pos, pos) > r) continue;
+      residents += h.residents;
+      if (h.stop < 0) fresh += h.residents;
+    }
+    const industries = this.industries.filter((i) => dist(i.pos, pos) <= CONFIG.industryReach[mode]);
+    const value = { residents, fresh, industries };
+    this.previewCache = { key, value };
+    return value;
+  }
+
+  private previewCache: { key: string; value: { residents: number; fresh: number; industries: Industry[] } } | null = null;
+
   canPlaceStop(mode: Mode, at: Vec2): string | null {
     const pos = this.stopSpot(mode, at);
     if (!isDry(this.map, pos, 20)) return 'Too close to water or the map edge';

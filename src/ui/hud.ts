@@ -38,6 +38,7 @@ export const LAYERS: { layer: Layer; label: string; hint: string }[] = [
   { layer: 'plain', label: 'Plain', hint: 'Just the landscape and vehicles' },
   { layer: 'coverage', label: 'Coverage', hint: 'Which houses reach a stop' },
   { layer: 'cargo', label: 'Cargo', hint: 'Where each industry ships' },
+  { layer: 'demand', label: 'Demand', hint: 'Where passengers are waiting to go, and towns worth linking' },
 ];
 
 export type FinanceTab = 'overview' | 'statement' | 'loans';
