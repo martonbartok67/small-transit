@@ -90,6 +90,12 @@ export interface Stop {
   /** Industries close enough to ship or receive through this stop. */
   industries: number[];
   bornAt: number;
+  /** How well the stop is served, 0 to 1 (see CONFIG.rating). */
+  rating: number;
+  /** Sim time a vehicle last called, and that vehicle's age (years) and top speed. */
+  lastCall: number;
+  lastAge: number;
+  lastSpeed: number;
 }
 
 export interface Segment {
@@ -184,6 +190,10 @@ export interface Vehicle {
   bornAt: number;
   /** Seconds spent waiting for a full load at the first stop. */
   held: number;
+  /** Seconds left standing broken down (0 when running). */
+  broken: number;
+  /** Breakdowns since bought or renewed. */
+  breakdowns: number;
 }
 
 export interface Ledger {
@@ -238,4 +248,5 @@ export type SimEvent =
   | { type: 'news'; news: News }
   | { type: 'bankrupt' }
   | { type: 'contract'; contract: number; ok: boolean; amount: number }
-  | { type: 'rank'; rank: number };
+  | { type: 'rank'; rank: number }
+  | { type: 'breakdown'; vehicle: number };

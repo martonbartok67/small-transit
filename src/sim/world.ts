@@ -12,7 +12,7 @@ import { dock, loadOf, resyncVehicles, segPath, updateVehicle } from './vehicles
 export const LINE_SPACING: Record<Mode, number> = { rail: 9, road: 7 };
 export const LINE_COLORS = 8;
 /** Bump when the save layout changes; older saves are then ignored. */
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 
 /** Seconds between passenger spawning, cargo production and patience updates. */
 const TICK = 0.5;
@@ -78,6 +78,10 @@ export class World {
   networkVersion = 0;
   /** Contract offers, active contracts and career goals. */
   desk: ContractDesk;
+  /** A boom or recession under way, or null in normal times. */
+  cycle: { kind: 'boom' | 'slump'; factor: number; until: number } | null = null;
+  /** Breakdowns and the business cycle draw from their own stream, apart from town growth. */
+  luck: Rng;
   /** Increments whenever houses or stops change, so catchment-derived caches refresh. */
   catchVersion = 0;
   readonly router: Router;
@@ -136,6 +140,7 @@ export class World {
     }));
     this.router = new Router(this);
     this.desk = new ContractDesk(seed);
+    this.luck = new Rng((seed * 2654435761 + 97) >>> 0);
     this.desk.fill(this);
   }
 
@@ -200,6 +205,8 @@ export class World {
       this.spawnPassengers(TICK);
       this.produceCargo(TICK);
       this.decay(TICK);
+      this.rateStops(TICK);
+      this.wear(TICK);
     }
     for (const v of this.vehicles.slice()) updateVehicle(this, v, dt);
     this.chargeRunningCosts(dt);
@@ -273,6 +280,7 @@ export class World {
       if (Math.floor(t.pop / 1000) > Math.floor(before[t.id] / 1000)) this.say(`${t.name} passes ${(Math.floor(t.pop / 1000) * 1000).toLocaleString('en-US')} people.`, 'good');
     }
     this.desk.closeMonth(this);
+    this.turnCycle();
     const bankrupt = this.econ.closeMonth();
     if (this.monthIndex % 12 === 0) {
       this.econ.closeYear();
@@ -349,7 +357,7 @@ export class World {
       if (s.residents === 0) continue;
       const dem = this.demandAt(s);
       if (dem.share === 0 || dem.total === 0) continue;
-      const amount = ((s.residents * CONFIG.tripRate * dem.share * this.econ.demand(s.mode)) / CONFIG.monthSeconds) * dt;
+      const amount = ((s.residents * CONFIG.tripRate * dem.share * this.econ.demand(s.mode) * this.drawOf(s) * this.mood()) / CONFIG.monthSeconds) * dt;
       for (const d of dem.dests) this.queue(s, 'pax', d.stop, (amount * d.w) / dem.total);
     }
   }
@@ -382,13 +390,88 @@ export class World {
 
   private produceCargo(dt: number): void {
     for (const ind of this.industries) {
-      const perMonth = ind.accepts ? ind.receivedLast : ind.rate;
+      const perMonth = ind.accepts ? ind.receivedLast : ind.rate * this.mood();
       if (perMonth <= 0) continue;
       const amount = (perMonth / CONFIG.monthSeconds) * dt;
       ind.producedMonth += amount;
       const route = this.cargoRoute(ind);
-      if (route) this.queue(this.stopById(route.stop)!, ind.produces, route.dest, amount);
+      if (!route) continue;
+      // A well served stop is handed more of the output (all of it from a rating of 75%).
+      const st = this.stopById(route.stop)!;
+      this.queue(st, ind.produces, route.dest, amount * Math.min(1, this.drawOf(st)));
     }
+  }
+
+  /** How strongly a stop draws travellers and cargo: base + gain × rating (1 at a rating of 75%). */
+  drawOf(s: Stop): number {
+    return CONFIG.rating.base + CONFIG.rating.gain * s.rating;
+  }
+
+  /** Demand and output in the current business cycle (1 in normal times). */
+  mood(): number {
+    return this.cycle ? this.cycle.factor : 1;
+  }
+
+  /** What a stop's rating is heading for, and why: each part from 0 to 1. */
+  ratingParts(s: Stop): { service: number; room: number; age: number; speed: number; target: number } {
+    const r = CONFIG.rating;
+    const since = (this.time - s.lastCall) / CONFIG.monthSeconds;
+    const service = Math.max(0, Math.min(1, (r.stale - since) / (r.stale - r.fresh)));
+    const room = Math.max(0, 1 - this.waitingTotal(s) / CONFIG.stop[s.mode].capacity);
+    const age = s.lastSpeed > 0 ? Math.max(0, 1 - s.lastAge / r.oldYears) : 0;
+    const speed = Math.min(1, s.lastSpeed / r.topSpeed[s.mode]);
+    const w = r.weights;
+    return { service, room, age, speed, target: w.service * service + w.room * room + w.age * age + w.speed * speed };
+  }
+
+  private rateStops(dt: number): void {
+    const k = 1 - Math.exp(-dt / (CONFIG.rating.easeMonths * CONFIG.monthSeconds));
+    for (const s of this.stops) {
+      if (!this.linesAt(s.id).length) continue;
+      s.rating += (this.ratingParts(s).target - s.rating) * k;
+    }
+  }
+
+  /** A vehicle called at a stop: the service it gives sets the stop's rating. */
+  called(s: Stop, v: Vehicle): void {
+    s.lastCall = this.time;
+    s.lastAge = this.ageYears(v);
+    s.lastSpeed = v.type.speed;
+  }
+
+  /** Breakdowns rise with age; a broken vehicle stands where it is for a while. */
+  private wear(dt: number): void {
+    const b = CONFIG.breakdown;
+    for (const v of this.vehicles) {
+      if (v.broken > 0 || v.state !== 'moving' || v.line < 0) continue;
+      const perYear = b.perYear + b.perYearOfAge * this.ageYears(v);
+      if (this.luck.next() < (perYear / (12 * CONFIG.monthSeconds)) * dt) {
+        v.broken = b.seconds;
+        v.breakdowns++;
+        this.events.push({ type: 'breakdown', vehicle: v.id });
+      }
+    }
+  }
+
+  /** Chance of a boom or recession each month; announce its start and end. */
+  private turnCycle(): void {
+    const c = CONFIG.cycle;
+    if (this.cycle && this.monthIndex >= this.cycle.until) {
+      this.say(this.cycle.kind === 'boom' ? 'The boom is over: demand is back to normal.' : 'The recession is over: people travel and factories produce as before.', 'info');
+      this.cycle = null;
+      return;
+    }
+    if (this.cycle || this.monthIndex < 12 || this.luck.next() >= c.chance) return;
+    const boom = this.luck.next() < 0.5;
+    const months = c.minMonths + Math.floor(this.luck.next() * (c.maxMonths - c.minMonths + 1));
+    this.cycle = { kind: boom ? 'boom' : 'slump', factor: boom ? c.boom : c.slump, until: this.monthIndex + months };
+    const pct = Math.round(Math.abs(this.cycle.factor - 1) * 100);
+    this.say(
+      boom
+        ? `Boom: travel and industry output are up ${pct}% for about ${months} months.`
+        : `Recession: travel and industry output are down ${pct}% for about ${months} months. Watch your costs.`,
+      boom ? 'good' : 'bad',
+    );
   }
 
   /** Waiting travellers give up at a steady rate. */
@@ -611,6 +694,10 @@ export class World {
       town: -1,
       industries: [],
       bornAt: this.time,
+      rating: CONFIG.rating.start,
+      lastCall: this.time,
+      lastAge: 0,
+      lastSpeed: 0,
     };
     this.stops.push(s);
     this.stopIndex.set(s.id, s);
@@ -883,6 +970,8 @@ export class World {
       odo: 0,
       bornAt: this.time,
       held: 0,
+      broken: 0,
+      breakdowns: 0,
     };
     dock(v, st);
     this.vehicles.push(v);
@@ -942,6 +1031,7 @@ export class World {
       else this.econ.refund(-cost);
       v.type = model;
       v.bornAt = this.time;
+      v.breakdowns = 0;
       n++;
     }
     if (n) this.router.invalidate();
@@ -994,7 +1084,9 @@ export class World {
       districts: this.districts,
       industries: this.industries,
       houses: this.houses.map((h) => [h.pos.x, h.pos.y, h.residents, h.town, h.district, h.roof, h.shop ? 1 : 0]),
-      stops: this.stops.map((s) => ({ id: s.id, mode: s.mode, pos: s.pos, name: s.name, waiting: s.waiting, bornAt: s.bornAt })),
+      stops: this.stops.map((s) => ({ id: s.id, mode: s.mode, pos: s.pos, name: s.name, waiting: s.waiting, bornAt: s.bornAt, rating: s.rating, lastCall: s.lastCall, lastAge: s.lastAge, lastSpeed: s.lastSpeed })),
+      cycle: this.cycle,
+      luck: this.luck.state,
       lines: this.lines,
       vehicles: this.vehicles.map((v) => ({ ...v, type: v.type.key })),
       ways: [...this.ways.values()],
@@ -1027,7 +1119,9 @@ export class World {
       w.industries = d.industries;
       w.houses = (d.houses as number[][]).map(([x, y, residents, town, district, roof, shop]) => ({ pos: { x, y }, residents, town, district, stop: -1, roof, shop: shop === 1 }));
       w.lots.used = new Set(w.houses.map((h) => lotKey(Math.round(h.pos.x / CONFIG.lot), Math.round(h.pos.y / CONFIG.lot))));
-      w.stops = (d.stops as Pick<Stop, 'id' | 'mode' | 'pos' | 'name' | 'waiting' | 'bornAt'>[]).map((s) => ({ ...s, covers: new Set(), residents: 0, town: -1, industries: [] }));
+      w.cycle = d.cycle;
+      w.luck.state = d.luck;
+      w.stops = (d.stops as Pick<Stop, 'id' | 'mode' | 'pos' | 'name' | 'waiting' | 'bornAt' | 'rating' | 'lastCall' | 'lastAge' | 'lastSpeed'>[]).map((s) => ({ ...s, covers: new Set(), residents: 0, town: -1, industries: [] }));
       w.stopIndex = new Map(w.stops.map((s) => [s.id, s]));
       w.lines = d.lines;
       w.vehicles = (d.vehicles as (Omit<Vehicle, 'type'> & { type: string })[]).map((v) => ({ ...v, type: VEHICLES[v.type] }));
@@ -1102,7 +1196,8 @@ export function money(n: number): string {
 /**
  * Bring an older save up to the current layout, or null when it is too old.
  * Version 2 (passenger and freight flows, no vehicle models) gains the oil chain,
- * 1950 vehicle models, and empty histories; version 3 gains contracts and goals.
+ * 1950 vehicle models, and empty histories; version 3 gains contracts and goals; version 4 gains
+ * stop ratings, breakdowns and the business cycle.
  */
 function upgrade(d: any, fresh: World): any | null {
   if (d.v === 2) {
@@ -1126,6 +1221,17 @@ function upgrade(d: any, fresh: World): any | null {
       v: 4,
       econ,
       desk: { list: [], done: 0, failed: 0, goalsDone: [], rng: fresh.desk.rng.state, nextId: 1 },
+    };
+  }
+  if (d.v === 4) {
+    // Version 5 adds stop ratings, breakdowns and the business cycle.
+    d = {
+      ...d,
+      v: 5,
+      stops: d.stops.map((s: any) => ({ rating: CONFIG.rating.start, lastCall: d.time, lastAge: 0, lastSpeed: 0, ...s })),
+      vehicles: d.vehicles.map((v: any) => ({ broken: 0, breakdowns: 0, ...v })),
+      cycle: null,
+      luck: fresh.luck.state,
     };
   }
   return d.v === SAVE_VERSION ? d : null;

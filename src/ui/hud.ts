@@ -1,7 +1,7 @@
 import { CARGO_LABEL, CONFIG, INDUSTRY, modelsFor, TOWN_CARGO } from '../sim/config';
 import { Economy } from '../sim/economy';
 import { MAX_ACTIVE, RANKS, type Contract } from '../sim/contracts';
-import type { Carries, Freight, Ledger, Line, Mode, Vehicle, VehicleType } from '../sim/types';
+import type { Carries, Freight, Ledger, Line, Mode, Stop, Vehicle, VehicleType } from '../sim/types';
 import { loadOf } from '../sim/vehicles';
 import { money, type World } from '../sim/world';
 import { THEME, type Layer } from '../render/renderer';
@@ -70,7 +70,7 @@ const HELP: { title: string; text: string }[] = [
   },
   {
     title: 'Vehicles',
-    text: 'Open a line to buy vehicles. Each year brings new models: faster and bigger, but dearer to buy and run. Vehicles cost more to run as they age; renew them from the line. Turn on Full load to make vehicles wait at the first stop until they are full.',
+    text: 'Open a line to buy vehicles. Each year brings new models: faster and bigger, but dearer to buy and run. Vehicles cost more to run and break down more often as they age; renew them from the line. Turn on Full load to make vehicles wait at the first stop until they are full.',
   },
   {
     title: 'Freight',
@@ -78,7 +78,7 @@ const HELP: { title: string; text: string }[] = [
   },
   {
     title: 'Towns grow',
-    text: 'Towns with good passenger service and steady food, goods and fuel grow, up to about four times their size. In Finance you can set ticket prices: dearer tickets earn more per rider, but fewer people travel. The layers button at the top shows coverage and cargo flows.',
+    text: 'Towns with good passenger service and steady food, goods and fuel grow, up to about four times their size. Every stop has a rating: frequent, roomy, new and fast service draws more passengers and more of an industry’s output. Booms and recessions come and go. In Finance you can set ticket prices: dearer tickets earn more per rider, but fewer people travel. The layers button at the top shows coverage and cargo flows.',
   },
   {
     title: 'Stay solvent',
@@ -568,16 +568,24 @@ export class Hud {
     const cap = CONFIG.stop[st.mode].capacity;
     const total = w.waitingTotal(st);
     const town = st.town >= 0 ? w.towns[st.town].name : 'Countryside';
-    const live: Record<string, Live> = { wait: { text: `${round(total)} / ${cap}`, bad: total >= cap * 0.9 }, res: { text: round(st.residents) } };
+    const parts = w.ratingParts(st);
+    const served = lines.length > 0;
+    const live: Record<string, Live> = {
+      wait: { text: `${round(total)} / ${cap}`, bad: total >= cap * 0.9 },
+      res: { text: round(st.residents) },
+      rating: { text: served ? pct(st.rating) : '·', bad: served && st.rating < 0.5 },
+    };
     for (const f of kinds) live[`w-${f}`] = { text: round(by[f]!) };
     return {
-      key: `stop|${id}|${kinds.join()}|${lines.map((l) => l.id).join()}|${inds.length}|${st.town}`,
+      key: `stop|${id}|${kinds.join()}|${lines.map((l) => l.id).join()}|${inds.length}|${st.town}|${Math.round(parts.target * 20)}|${Math.round(st.rating * 20)}`,
       title: st.name,
       sub: `${st.mode === 'rail' ? 'Station' : 'Road stop'} · ${town}`,
       body: `<div class="stats">
           ${stat('Waiting', lv('wait', live.wait))}
           ${stat('Residents in reach', lv('res', live.res))}
+          ${stat('Rating', lv('rating', live.rating))}
         </div>
+        ${served ? ratingRows(w, st, parts) : ''}
         ${kinds.length ? `<div class="rows">${kinds.map((f) => `<div class="row"><span class="grow">${FREIGHT_LABEL(f)}</span>${lv(`w-${f}`, live[`w-${f}`])}</div>`).join('')}</div>` : '<p class="hint">Nobody is waiting.</p>'}
         ${inds.length ? `<h3>Industries in reach</h3><div class="list">${inds.map((i) => `<button class="list-row" data-act="open-industry:${i.id}"><span class="dot" style="background:${THEME.cargo[i.produces]}"></span><span class="grow">${i.name}<small>${INDUSTRY[i.kind].label}</small></span></button>`).join('')}</div>` : ''}
         <h3>Lines</h3>
@@ -728,7 +736,7 @@ export class Hud {
     for (const g of v.load) by.set(g.what, (by.get(g.what) ?? 0) + g.n);
     const live: Record<string, Live> = {
       load: { text: `${round(loadOf(v))} / ${v.type.capacity}` },
-      where: { text: `${v.state === 'dwelling' ? 'At' : 'To'} ${w.stopById(v.state === 'dwelling' ? (v.dockedAt ?? v.toStation) : v.toStation)?.name ?? '?'}` },
+      where: { text: v.broken > 0 ? 'Broken down' : `${v.state === 'dwelling' ? 'At' : 'To'} ${w.stopById(v.state === 'dwelling' ? (v.dockedAt ?? v.toStation) : v.toStation)?.name ?? '?'}`, bad: v.broken > 0 },
       speed: { text: `${Math.round(v.speed)} km/h` },
     };
     return {
@@ -742,6 +750,7 @@ export class Hud {
           ${stat('Age', static_(`${w.ageYears(v).toFixed(1)} years`))}
           ${stat('Running / month', static_(money(w.runningCost(v))))}
           ${stat('Resale value', static_(money(w.saleValue(v))))}
+          ${stat('Breakdowns', static_(`${v.breakdowns} · about ${(CONFIG.breakdown.perYear + CONFIG.breakdown.perYearOfAge * w.ageYears(v)).toFixed(1)} a year now`))}
         </div>
         ${by.size ? `<div class="rows">${[...by].map(([f, k]) => `<div class="row"><span class="grow">${FREIGHT_LABEL(f)}</span><b>${round(k)}</b></div>`).join('')}</div>` : '<p class="hint">Empty right now.</p>'}
         <div class="row-actions">
@@ -863,6 +872,7 @@ export class Hud {
           ${stat('Company value', lv('value', live.value))}
           ${stat('This month so far', lv('monthNet', live.monthNet))}
           ${stat('Last month', static_(money(Economy.net(e.last)), Economy.net(e.last) < 0))}
+          ${stat('Economy', w.cycle ? `${static_(`${w.cycle.kind === 'boom' ? 'Boom' : 'Slump'} ${w.cycle.factor > 1 ? '+' : '−'}${Math.round(Math.abs(w.cycle.factor - 1) * 100)}%`, w.cycle.kind === 'slump')}<span class="stat-note">until ${MONTHS[w.cycle.until % 12]} ${CONFIG.startYear + Math.floor(w.cycle.until / 12)}</span>` : static_('Normal'))}
         </div>
         <h3>Cash, last ${e.history.length} months</h3>
         ${chart(e.history.map((h) => h.cash), { color: '#f2a43a' })}
@@ -1018,6 +1028,23 @@ function objective(w: World): { key: string; html: string; live: Record<string, 
     live: {},
     fill: '0%',
   };
+}
+
+/** Why a stop's rating is where it is: each factor as a bar, weakest first. */
+function ratingRows(w: World, st: Stop, p: ReturnType<World['ratingParts']>): string {
+  const since = (w.time - st.lastCall) / CONFIG.monthSeconds;
+  const rows: [string, number, string][] = [
+    ['Service', p.service, since < 0.05 ? 'A vehicle is here now' : `Last call ${since < 1 ? `${Math.round(since * 30)} days` : `${since.toFixed(1)} months`} ago`],
+    ['Room', p.room, `${pct(1 - p.room)} full`],
+    ['Vehicle age', p.age, st.lastSpeed ? `Last one ${st.lastAge.toFixed(0)} years old` : 'No vehicle yet'],
+    ['Vehicle speed', p.speed, st.lastSpeed ? `Last one ${st.lastSpeed} km/h` : 'No vehicle yet'],
+  ];
+  rows.sort((a, b) => a[1] - b[1]);
+  const draw = Math.min(1, w.drawOf(st));
+  return `<div class="rows rating">${rows
+    .map(([label, v, why]) => `<div class="row"><span class="grow">${label}<small>${why}</small></span><span class="meter"><span class="bar-track"><i style="width:${Math.round(v * 100)}%"></i></span></span></div>`)
+    .join('')}</div>
+    <p class="hint">Heading for ${pct(p.target)}. Rating sets how many passengers turn up here and how much of an industry’s output you get: ${pct(draw)} of it now${draw < 1 ? '; a rating of 75% gets it all' : ''}. Frequent, roomy, new and fast service rates best.</p>`;
 }
 
 function sheetId(s: Sheet): string {

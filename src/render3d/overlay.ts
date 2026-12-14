@@ -2,6 +2,7 @@ import { THEME, type Layer } from '../render/renderer';
 import { CARGO_LABEL, CONFIG } from '../sim/config';
 import type { Vec2 } from '../sim/geom';
 import { money, type World } from '../sim/world';
+import { vehiclePose } from '../sim/vehicles';
 import { linked } from '../sim/contracts';
 import { dist } from '../sim/geom';
 import type { Camera } from '../ui/camera';
@@ -100,6 +101,7 @@ export class Overlay {
     }
     this.ghost(world, editor);
     this.stopMarkers(world, now);
+    this.breakdowns(world, now);
     if (labels) this.labels(world);
     // Money pops last: they float over the labels.
     this.drawPops(now);
@@ -511,6 +513,33 @@ export class Overlay {
     }
   }
 
+  /** A blinking warning over every vehicle that has broken down. */
+  private breakdowns(world: World, now: number): void {
+    const ctx = this.ctx;
+    for (const v of world.vehicles) {
+      if (v.broken <= 0) continue;
+      const pose = vehiclePose(v);
+      const p = this.shows(pose.p, this.hf().deck(pose.p.x, pose.p.y) + 22, 20);
+      if (!p) continue;
+      const on = Math.sin(now / 160) > -0.3;
+      ctx.fillStyle = on ? '#ffb020' : '#c77a00';
+      ctx.strokeStyle = 'rgba(14,19,23,0.9)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - 10);
+      ctx.lineTo(p.x + 9, p.y + 6);
+      ctx.lineTo(p.x - 9, p.y + 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#141a1e';
+      ctx.font = '900 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('!', p.x, p.y + 1);
+    }
+  }
+
   /** Size of a label pill, for layout. */
   private measure(title: string, sub: string | null, accent: boolean, big: boolean): { w: number; h: number } {
     const ctx = this.ctx;
@@ -613,7 +642,7 @@ export class Overlay {
         x: p.x,
         y: p.y,
         title: s.name,
-        sub: n ? `${n} waiting` : null,
+        sub: world.linesAt(s.id).length ? `${Math.round(s.rating * 100)}% rating${n ? ` · ${n} waiting` : ''}` : n ? `${n} waiting` : null,
         accent: s.mode === 'rail' ? '#e9ecef' : THEME.busStop,
         big: false,
         badge: full ? '!' : null,

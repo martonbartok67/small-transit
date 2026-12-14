@@ -521,3 +521,50 @@ describe('contracts and goals', () => {
   });
 });
 
+
+describe('stop ratings, breakdowns and the business cycle', () => {
+  it('rates a served stop above a neglected one, and a better rating draws more passengers', () => {
+    const w = new World(VALLEY, 6);
+    const a = must(w.placeStop('road', w.towns[0].center));
+    const b = must(w.placeStop('road', w.towns[3].center));
+    const line = must(w.commitLine(null, 'road', [a.id, b.id], false));
+    for (let i = 0; i < 4; i++) must(w.addVehicle(line.id, 'pax'));
+    runMonths(w, 4);
+    const served = a.rating;
+    expect(served).toBeGreaterThan(0.6);
+    while (w.sellVehicle(line.id, 'pax'));
+    runMonths(w, 3);
+    expect(a.rating).toBeLessThan(served - 0.2);
+    expect(w.drawOf(a)).toBeLessThan(1);
+    const p = w.ratingParts(a);
+    expect(p.service).toBe(0);
+  });
+
+  it('breaks old vehicles down more often than new ones', () => {
+    const count = (ageYears: number) => {
+      const w = new World(VALLEY, 8);
+      const a = must(w.placeStop('road', w.towns[0].center));
+      const b = must(w.placeStop('road', w.towns[3].center));
+      const line = must(w.commitLine(null, 'road', [a.id, b.id], false));
+      for (let i = 0; i < 6; i++) must(w.addVehicle(line.id, 'pax'));
+      for (const v of w.vehicles) v.bornAt = -ageYears * 12 * CONFIG.monthSeconds;
+      runMonths(w, 24);
+      return w.vehicles.reduce((n, v) => n + v.breakdowns, 0);
+    };
+    expect(count(20)).toBeGreaterThan(count(0) * 2);
+  });
+
+  it('brings booms and recessions after the first year, and keeps them through a save', () => {
+    const w = new World(VALLEY, 2);
+    let seen = false;
+    for (let m = 0; m < 120 && !seen; m++) {
+      runMonths(w, 1);
+      if (w.month < 12) expect(w.cycle).toBeNull();
+      seen = w.cycle !== null;
+    }
+    expect(seen).toBe(true);
+    expect(w.mood()).not.toBe(1);
+    const back = must(World.load(VALLEY, w.save()) ?? 'unreadable save');
+    expect(back.cycle).toEqual(w.cycle);
+  });
+});
