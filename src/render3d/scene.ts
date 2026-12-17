@@ -29,7 +29,10 @@ import {
   ShaderMaterial,
   SphereGeometry,
   SRGBColorSpace,
+  Vector2,
   Vector3,
+  Vector4,
+  type PerspectiveCamera,
   WebGLRenderer,
   type Material,
   type Texture,
@@ -108,6 +111,61 @@ function dispose(o: Object3D): void {
     for (const x of Array.isArray(mat) ? mat : mat ? [mat] : []) if (!x.userData.shared) x.dispose();
   });
   o.removeFromParent();
+}
+
+/** Up to this many stations can be seen through the buildings in front of them at once. */
+const XRAY = 6;
+const xrayUniforms = {
+  uFocus: { value: Array.from({ length: XRAY }, () => new Vector4()) },
+  uFocusN: { value: 0 },
+  uFocusY: { value: new Array<number>(XRAY).fill(0) },
+  uRes: { value: new Vector2(1, 1) },
+};
+
+/**
+ * Buildings standing between the camera and a station thin out to a fine dither around it, so a
+ * station in a downtown never hides behind the towers in front of it.
+ */
+function xray(m: MeshStandardMaterial): void {
+  if (m.userData.xray) return;
+  m.userData.xray = true;
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (sh, r) => {
+    prev?.call(m, sh, r);
+    Object.assign(sh.uniforms, xrayUniforms);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vXrayZ;\nvarying float vXrayY;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvXrayZ = -mvPosition.z;\nvec4 xrayW = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\nxrayW = instanceMatrix * xrayW;\n#endif\nvXrayY = (modelMatrix * xrayW).y;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform vec4 uFocus[${XRAY}];
+uniform int uFocusN;
+uniform float uFocusY[${XRAY}];
+uniform vec2 uRes;
+varying float vXrayZ;
+varying float vXrayY;`)
+      .replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>
+        {
+          vec2 sp = gl_FragCoord.xy / uRes;
+          float keep = 1.0;
+          for (int i = 0; i < ${XRAY}; i++) {
+            if (i >= uFocusN) break;
+            vec4 f = uFocus[i];
+            vec2 d = (sp - f.xy) * vec2(uRes.x / uRes.y, 1.0);
+            // Only what stands tall in front of the station: low houses never hide it.
+            float k = smoothstep(f.w, f.w * 0.6, length(d)) * step(vXrayZ, f.z) * smoothstep(uFocusY[i] + 9.0, uFocusY[i] + 14.0, vXrayY);
+            keep = min(keep, 1.0 - 0.8 * k);
+          }
+          // 2x2 ordered dither: keep that share of the pixels.
+          vec2 q = mod(floor(gl_FragCoord.xy), 2.0);
+          float b = (q.x * 2.0 + q.y + 0.5) / 4.0;
+          if (b > keep) discard;
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'xray';
 }
 
 /** Instanced boxes for one part of every vehicle (bodies, windows, roofs, loads...). */
@@ -288,7 +346,7 @@ export class Renderer3D {
   private ghosts = new Map<string, Group>();
   private ghostMat = new MeshStandardMaterial({ color: 0x6fdc8c, emissive: 0x2f8a4a, emissiveIntensity: 0.6, transparent: true, opacity: 0.55, depthWrite: false });
 
-  private parts: Record<'body' | 'glass' | 'roof' | 'load' | 'dark' | 'lamp' | 'beam' | 'people', Parts>;
+  private parts: Record<'body' | 'glass' | 'roof' | 'load' | 'dark' | 'lamp' | 'beam' | 'people' | 'heads' | 'wheel' | 'hub', Parts>;
   private puffs: Puffs;
   private loupeCam: Camera;
 
@@ -336,10 +394,16 @@ export class Renderer3D {
       // Headlamps and the pool of light they throw on the way ahead, after dark.
       lamp: new Parts(new MeshBasicMaterial({ color: 0xffffff, toneMapped: false })),
       people: null as unknown as Parts,
+      heads: new Parts(new MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 }), new SphereGeometry(0.5, 8, 6)),
+      // Wheels lie across the vehicle (axle along z); a light hub bar shows them turning.
+      wheel: new Parts(new MeshStandardMaterial({ color: 0x1c1d20, roughness: 0.8 }), new CylinderGeometry(0.5, 0.5, 1, 12).rotateX(Math.PI / 2)),
+      hub: new Parts(new MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.5 })),
       beam: new Parts(new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, blending: AdditiveBlending, depthWrite: false, toneMapped: false })),
     };
     this.parts.people = new Parts(new MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 }), new CylinderGeometry(0.45, 0.55, 1, 6));
     this.parts.people.mesh.castShadow = false;
+    this.parts.heads.mesh.castShadow = false;
+    this.parts.hub.mesh.castShadow = false;
     for (const k of ['lamp', 'beam'] as const) this.parts[k].mesh.castShadow = this.parts[k].mesh.receiveShadow = false;
     for (const p of Object.values(this.parts)) this.scene.add(p.mesh);
     this.scene.add(this.traffic.bodies, this.traffic.cabins, this.traffic.lights);
@@ -451,6 +515,10 @@ export class Renderer3D {
     const hf = this.hf!;
     if (this.buildings) dispose(this.buildings.group);
     this.buildings = buildingMeshes(world.houses, hf);
+    this.buildings.group.traverse((o) => {
+      const m = (o as Mesh).material;
+      for (const x of Array.isArray(m) ? m : m ? [m] : []) xray(x as MeshStandardMaterial);
+    });
     if (this.blocked) this.buildings.clear(this.blocked);
     this.scene.add(this.buildings.group);
     if (this.streets) dispose(this.streets);
@@ -741,11 +809,25 @@ export class Renderer3D {
     p.push(this.m, typeof color === 'string' ? this.col.set(color) : color);
   }
 
+  /** Like part(), turned by `rz` about the vehicle's cross axis (wheel hubs, coupling rods). */
+  private partRot(p: Parts, base: Matrix4, ox: number, oy: number, oz: number, sx: number, sy: number, sz: number, color: string | Color, rz: number): void {
+    this.qr.setFromAxisAngle(this.axisZ, rz);
+    this.mp.compose(this.v3.set(ox, oy, oz), this.qr, this.s3.set(sx, sy, sz));
+    this.m.multiplyMatrices(base, this.mp);
+    p.push(this.m, typeof color === 'string' ? this.col.set(color) : color);
+  }
+  private qr = new Quaternion();
+
   /** Little figures waiting on platforms and at bus shelters, more when more people wait. */
   private drawPeople(world: World): void {
     const P = this.parts.people;
+    const Hd = this.parts.heads;
     if (this.cam.zoomT > 0.35) {
-      const coats = ['#3d5a80', '#c8553d', '#2a9d8f', '#e9c46a', '#6d597a', '#40434a', '#b5838d', '#f4f1de'];
+      const coats = ['#3d5a80', '#c8553d', '#2a9d8f', '#e9c46a', '#6d597a', '#40434a', '#b5838d', '#f4f1de', '#7a9e7e', '#d08c60'];
+      const legs = ['#2b2d33', '#3b4a6b', '#4a3f35', '#5c5f66'];
+      const skins = ['#f1c9a5', '#d9a77c', '#a8744f', '#7a4f33', '#e8b98f'];
+      const hats = ['#2b2b2b', '#8a5a3c', '#c9b28a', '#7d2f2f'];
+      const t = this.dayClock;
       for (const { obj, stop, kerb } of this.stopObjs.values()) {
         const pax = world.waitingBy(stop).pax ?? 0;
         if (pax < 1) continue;
@@ -754,19 +836,35 @@ export class Renderer3D {
         let h = stop.id * 2654435761;
         const rnd = () => ((h = Math.imul(h ^ (h >>> 15), 2246822519) + 1) >>> 0) / 4294967296;
         obj.updateMatrixWorld();
+        const put = (p: Parts, x: number, y: number, z: number, sx: number, sy: number, sz: number, c: string) => {
+          this.mp.compose(this.v3.set(x, y, z), this.q.identity(), this.s3.set(sx, sy, sz));
+          this.m.multiplyMatrices(obj.matrixWorld, this.mp);
+          p.push(this.m, this.col.set(c));
+        };
         for (let i = 0; i < n; i++) {
           const x = (rnd() - 0.5) * (rail ? 80 : 12);
           const side = rail ? (rnd() < 0.5 ? -1 : 1) : 1;
           const z = rail ? side * (13 + rnd() * 3) : kerb + 3.5 + rnd() * 2;
           const y = rail ? 3.2 : 1;
-          const tall = 3.6 + rnd() * 0.9;
-          this.mp.compose(this.v3.set(x, y + tall / 2, z), this.q.identity(), this.s3.set(1.5, tall, 1.5));
-          this.m.multiplyMatrices(obj.matrixWorld, this.mp);
-          P.push(this.m, this.col.set(coats[Math.floor(rnd() * coats.length)]));
+          // Grown-ups and the odd child, in coats of every colour, some in hats, a few with a case.
+          const child = rnd() < 0.15;
+          const tall = (child ? 2.4 : 3.6) + rnd() * 0.8;
+          const wide = (child ? 1.1 : 1.4) + rnd() * 0.35;
+          // A gentle shift from foot to foot.
+          const sway = Math.sin(t * 1.3 + i * 2.1 + stop.id) * 0.12;
+          const leg = tall * 0.42;
+          put(P, x, y + leg / 2, z, wide * 0.8, leg, wide * 0.8, legs[Math.floor(rnd() * legs.length)]);
+          put(P, x + sway, y + leg + (tall - leg) * 0.42, z, wide, (tall - leg) * 0.84, wide, coats[Math.floor(rnd() * coats.length)]);
+          const head = wide * 0.78;
+          const hy = y + tall + head * 0.35;
+          put(Hd, x + sway, hy, z, head, head * 1.08, head, skins[Math.floor(rnd() * skins.length)]);
+          if (rnd() < 0.3) put(P, x + sway, hy + head * 0.5, z, head * 1.25, head * 0.35, head * 1.25, hats[Math.floor(rnd() * hats.length)]);
+          if (rail && !child && rnd() < 0.25) put(P, x + wide * 0.9, y + 0.9, z, 1.6, 1.8, 0.7, rnd() < 0.5 ? '#6b4a2f' : '#2f3b4f');
         }
       }
     }
     P.done();
+    Hd.done();
   }
 
   private drawVehicles(world: World, emit: boolean): void {
@@ -786,6 +884,8 @@ export class Renderer3D {
       const fill = loadOf(t) / t.type.capacity;
       const steam = t.type.key === 'steam' || t.type.key === 'goods';
       const lit = this.night > 0.25;
+      const p0 = vehiclePose(t).p;
+      const wheels = this.cam.zoomT > 0.45 && Math.hypot(p0.x - this.cam.x, p0.y - this.cam.y) < this.cam.distance * 1.2;
       for (let c = 0; c < t.type.cars; c++) {
         const pose = vehiclePose(t, c * (len + gap));
         // Road vehicles keep to the right-hand lane.
@@ -843,6 +943,26 @@ export class Renderer3D {
           this.part(P.glass, base, len * 0.45, H * 0.72, 0, len * 0.08, H * 0.28, wid * 0.9, '#ffffff');
           this.part(P.body, base, -len * 0.14, H * 0.22, 0, len * 0.68, H * 0.3, wid, THEME.wagon);
           if (main && fill > 0.02) this.part(P.load, base, -len * 0.14, H * 0.37 + H * 0.3 * fill, 0, len * 0.62, H * 0.6 * Math.min(1, fill + 0.15), wid * 0.88, THEME.cargo[main]);
+        }
+        // Wheels that turn as the vehicle rolls, close up only.
+        if (wheels) {
+          const r = (rail ? H * 0.17 : H * 0.18) * (loco && steam ? 1.5 : 1);
+          const a = -(t.odo + c * (len + gap)) / r;
+          const axles = rail ? (loco && steam ? [0.3, 0.12, -0.06] : [0.38, 0.26, -0.26, -0.38]) : k === 'truck' ? [0.36, -0.22, -0.36] : [0.33, -0.3];
+          const wy = r - 1.4;
+          for (const ax of axles) {
+            for (const side of [-1, 1]) {
+              const wz = side * wid * 0.5;
+              this.part(P.wheel, base, ax * len, wy, wz, r * 2, r * 2, f * 1.1, loco && steam ? '#9c2b22' : '#1c1d20');
+              this.partRot(P.hub, base, ax * len, wy, wz + side * 0.3 * f, r * 1.5, r * 0.3, f * 1.1, rail ? '#b9a27a' : '#c9cdd2', a);
+            }
+          }
+          if (loco && steam) {
+            // The coupling rod circles with the driving wheels.
+            const ox = Math.cos(a) * r * 0.5;
+            const oy = Math.sin(a) * r * 0.5;
+            for (const side of [-1, 1]) this.part(P.hub, base, 0.12 * len + ox, wy + oy, side * (wid * 0.5 + 0.6 * f), len * 0.42, r * 0.18, f * 0.5, '#c0c4c8');
+          }
         }
       }
     }
@@ -1014,10 +1134,41 @@ void main() {
     this.skyDome.scale.setScalar(cam.far * 0.9);
     this.puffs.material.uniforms.uScale.value = (this.h * this.dpr) / (2 * Math.tan((cam.fov * Math.PI) / 360));
     this.gl.setScissorTest(false);
+    this.focusStations(world, editor, cam);
     this.gl.render(this.scene, cam);
+    xrayUniforms.uFocusN.value = 0;
     this.drawOverlay(world, editor, now);
   }
   private stillKey = '';
+
+  /** Stations to keep in sight: the selected line's first, then rail stations nearest the centre. */
+  private focusStations(world: World, editor: Editor, cam: PerspectiveCamera): void {
+    const U = xrayUniforms;
+    U.uRes.value.set(this.w * this.dpr, this.h * this.dpr);
+    U.uFocusN.value = 0;
+    if (this.cam.zoomT < 0.35 || this.cinematic) return;
+    const sel = world.lineById(editor.selectedLine)?.stops ?? [];
+    const near = world.stops
+      .filter((s) => s.mode === 'rail' && !sel.includes(s.id))
+      .map((s) => ({ s, d: Math.hypot(s.pos.x - this.cam.x, s.pos.y - this.cam.y) }))
+      .filter((x) => x.d < this.cam.distance * 1.5)
+      .sort((a, b) => a.d - b.d)
+      .map((x) => x.s.id);
+    let n = 0;
+    for (const id of [...sel, ...near]) {
+      if (n >= XRAY) break;
+      const st = world.stopById(id);
+      if (!st) continue;
+      const p = this.cam.toScreen(st.pos);
+      if (p.x < -40 || p.y < -40 || p.x > this.w + 40 || p.y > this.h + 40) continue;
+      const y = this.hf!.at(st.pos.x, st.pos.y);
+      const depth = -this.v3.set(st.pos.x, y, st.pos.y).applyMatrix4(cam.matrixWorldInverse).z;
+      const r = Math.max(0.05, (this.cam.scaleAt(st.pos) * (st.mode === 'rail' ? 75 : 30)) / this.h);
+      U.uFocusY.value[n] = y;
+      U.uFocus.value[n++].set(p.x / this.w, 1 - p.y / this.h, depth - 20, Math.min(0.22, r));
+    }
+    U.uFocusN.value = n;
+  }
 
   /** Lines, labels and money pops on the 2D canvas over the scene. */
   private drawOverlay(world: World, editor: Editor, now: number): void {

@@ -889,13 +889,13 @@ export class World {
     if (line) {
       line.stops = stops.slice();
       line.loop = loop;
+      line.name = this.lineName(mode, stops, loop, line.id);
     } else {
-      const sameMode = this.lines.filter((l) => l.mode === mode).length;
       line = {
         id: this.nextId++,
         mode,
         color: this.freeColor(),
-        name: `${mode === 'rail' ? 'Rail' : 'Road'} ${sameMode + 1}`,
+        name: this.lineName(mode, stops, loop, -1),
         stops: stops.slice(),
         loop,
         segs: [],
@@ -914,6 +914,30 @@ export class World {
     this.desk.checkLinks(this);
     this.desk.checkGoals(this);
     return line;
+  }
+
+  /** Where a stop is, in a word: its town, else its industry, else its own name. */
+  private stopPlace(id: number): string {
+    const s = this.stopById(id);
+    if (!s) return 'Stop';
+    if (s.town >= 0) return this.towns[s.town].name;
+    if (s.industries.length) return this.industries[s.industries[0]].name;
+    return s.name.replace(/ (Station|Stop)( \d+)?$/, '');
+  }
+
+  /** A line is named after the places it joins: "Ashford – Carlow", or "Elmstead loop" in one town. */
+  lineName(mode: Mode, stops: number[], loop: boolean, self: number): string {
+    const places = stops.map((id) => this.stopPlace(id));
+    const ends = [places[0], places[places.length - 1]];
+    let base: string;
+    if (new Set(places).size === 1) base = `${places[0]} ${loop ? 'loop' : mode === 'rail' ? 'shuttle' : 'buses'}`;
+    else if (ends[0] === ends[1] || loop) base = `${places[0]} – ${places.find((p) => p !== places[0])} loop`;
+    else base = `${ends[0]} – ${ends[1]}`;
+    const taken = new Set(this.lines.filter((l) => l.id !== self).map((l) => l.name));
+    if (!taken.has(base)) return base;
+    const kind = `${base} ${mode === 'rail' ? 'rail' : 'road'}`;
+    if (!taken.has(kind)) return kind;
+    for (let n = 2; ; n++) if (!taken.has(`${base} ${n}`)) return `${base} ${n}`;
   }
 
   private freeColor(): number {
@@ -1241,6 +1265,8 @@ export class World {
       w.router.invalidate();
       // Goals reached before they paid bonuses are marked done quietly.
       if (raw.v < 7) w.desk.latchGoals(w);
+      // Lines from before place names ("Rail 1") take the names of the towns they join.
+      for (const l of w.lines) if (/^(Rail|Road) \d+$/.test(l.name)) l.name = w.lineName(l.mode, l.stops, l.loop, l.id);
       return w;
     } catch {
       return null;
