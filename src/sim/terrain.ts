@@ -53,9 +53,27 @@ export class Terrain {
         const i = r * this.cols + c;
         this.water[i] = map.water.some((w) => pointInPolygon(p, w)) ? 1 : 0;
         this.hill[i] = map.hills.some((h) => pointInPolygon(p, h)) ? 1 : 0;
-        this.road[i] = map.roads.some((rd) => nearPolyline(p, rd, this.cell * 0.6)) ? 1 : 0;
-        this.nearRoad[i] = map.roads.some((rd) => nearPolyline(p, rd, this.cell * 1.3)) ? 1 : 0;
         this.site[i] = map.industries.some((ind) => dist(ind.pos, p) < 150) ? 1 : 0;
+      }
+    }
+    // Cells near a country road: only cells around each segment can be near it, so test those.
+    for (const rd of map.roads) {
+      for (let k = 1; k < rd.length; k++) {
+        const a = rd[k - 1];
+        const b = rd[k];
+        const r = this.cell * 1.3;
+        const c0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - r + map.halfW) / this.cell) - 1);
+        const c1 = Math.min(this.cols - 1, Math.floor((Math.max(a.x, b.x) + r + map.halfW) / this.cell) + 1);
+        const r0 = Math.max(0, Math.floor((Math.min(a.y, b.y) - r + map.halfH) / this.cell) - 1);
+        const r1 = Math.min(this.rows - 1, Math.floor((Math.max(a.y, b.y) + r + map.halfH) / this.cell) + 1);
+        for (let row = r0; row <= r1; row++) {
+          for (let c = c0; c <= c1; c++) {
+            const d = distToSegment(this.center(c, row), a, b);
+            const i = row * this.cols + c;
+            if (d < this.cell * 0.6) this.road[i] = 1;
+            if (d < r) this.nearRoad[i] = 1;
+          }
+        }
       }
     }
   }
@@ -333,11 +351,6 @@ function closestOnSegment(p: Vec2, a: Vec2, b: Vec2): Vec2 {
   const l2 = dx * dx + dy * dy;
   const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
   return v(a.x + dx * t, a.y + dy * t);
-}
-
-function nearPolyline(p: Vec2, path: Vec2[], r: number): boolean {
-  for (let i = 1; i < path.length; i++) if (distToSegment(p, path[i - 1], path[i]) < r) return true;
-  return false;
 }
 
 /** Minimal binary min-heap of (id, priority). */

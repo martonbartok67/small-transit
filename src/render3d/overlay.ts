@@ -723,6 +723,8 @@ export class Overlay {
     const shown = new Set<string>();
     for (const c of cands) {
       const { w, h } = this.measure(c.title, c.sub, !!c.accent, c.big);
+      // A town near the edge keeps its name: slide the label in rather than hide it.
+      if (c.prio === 0 && c.x > 0 && c.x < this.w) c.x = Math.max(w / 2 + 10, Math.min(this.w - w / 2 - 10, c.x));
       const box = { l: c.x - w / 2 - 4, t: c.y - h - 12, r: c.x + w / 2 + 4, b: c.y + 2 };
       if (box.t < this.insets.top + 4 || box.b > this.h - this.insets.bottom - 4) continue;
       // Never cut a label at the screen edge: hide it (its stop marker stays) instead.

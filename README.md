@@ -13,7 +13,7 @@ npm run build    # static build in dist/
 
 ## How to play
 
-- **Title screen:** a flyover of a running valley. **New company** picks a name, a region (Greater Valley: 10 towns; Classic Valley: 6 towns) and a difficulty (Relaxed $3M, Standard $1.5M, Tycoon $800k starting capital). **Settings** (also in the in-game Menu) toggle sound, vibration and town traffic and set graphics to Auto, High or Saver.
+- **Title screen:** a flyover of a running valley. **New company** picks a name, a region (Greater Valley: 10 towns; Classic Valley: 6 towns) and a difficulty (Relaxed $3M, Standard $1.5M, Tycoon $800k starting capital). **Settings** (also in the in-game Menu) toggle sound (with a volume slider), vibration and town traffic and set graphics to Auto, High or Saver.
 
 - **The opening:** a new company starts with a five-step guide in the goal pill under the cash: link two towns, earn the first fare (the game fast-forwards until it arrives, usually within 20 seconds), add a second vehicle ($100k bonus), take a contract (an easy starter on a town you serve) and link a third town ($150k bonus). A pulsing coach mark points at the exact button or town to tap, and each step ends with a celebration. Afterwards the pill always shows the most useful next thing: an empty or busy line, the most urgent contract, an unserved town worth linking, freight, or the next career goal. Tap it to act.
 - **Systems unlock one at a time,** each with a short intro card: contracts (with the third step, or month 4), stop ratings (month 9), breakdowns (month 18) and booms and recessions (month 30). Companies saved before this have everything on.
@@ -42,8 +42,8 @@ npm run build    # static build in dist/
 - The game saves every month-end and when you leave the app; the title screen offers **Continue**.
 - Drag empty ground to move the map; pinch or scroll to zoom; twist two fingers (or Q and E) to turn the view. Space pauses; 1, 2 and 3 set the speed.
 - Drag empty ground to move the map; a flick keeps it gliding for a moment (not under reduced motion).
-- The map is a lit 3D landscape (Three.js): a gradient sky with a sun glow, long soft shadows, golden mornings and evenings, a short blue night with lit windows and train and bus headlamps, patchy meadow colours, smoke and steam, and little figures waiting at busy stops. On High graphics the top and bottom of the view drift out of focus like a model railway photo. Panels are frosted glass (solid on Saver). Quality steps down by itself on slow devices; without WebGL the game falls back to the original 2D map.
-- **Sound** (WebAudio, made in code): a soft breeze with birdsong by day and crickets at night (louder when zoomed in), a tick on buttons, a coin for fares, a two-tone horn now and then when a train pulls in on screen, and a fanfare for each goal.
+- The map is a lit 3D landscape (Three.js): a gradient sky with a sun glow, long soft shadows, golden mornings and evenings, a short blue night with lit windows and train and bus headlamps, patchy meadow colours, smoke and steam, and little figures waiting at busy stops. On High graphics the top and bottom of the view drift out of focus like a model railway photo. Panels are frosted glass (solid on Saver). Quality steps down by itself within a few seconds on slow devices, the game draws at most 60 frames a second and stops drawing the 3D scene while paused and still; without WebGL the game falls back to the original 2D map.
+- **Sound** (WebAudio, made in code): a soft breeze with birdsong by day and crickets at night (louder when zoomed in), a tick on buttons, a coin for fares, a two-tone horn now and then when a train pulls in on screen, and a fanfare for each goal. Levels were measured by rendering each sound offline: the ambient bed sits well under every cue, and a limiter stops stacked sounds from clipping.
 
 ## Architecture
 

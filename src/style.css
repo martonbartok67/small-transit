@@ -2215,6 +2215,10 @@ body.lowfx .hint-card {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+/* Solid panels must not hide which speed is on. */
+body.lowfx .icon-btn.on {
+  background: var(--accent);
+}
 .cash b {
   font-family: ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   letter-spacing: -0.01em;
@@ -2370,4 +2374,16 @@ body.lowfx .month-card {
 /* News waits while a card is open over the map. */
 .overlay-slot:not(:empty) ~ .toast {
   visibility: hidden;
+}
+
+/* Volume slider in settings. */
+.vol-row {
+  cursor: default;
+}
+.vol-row input[type='range'] {
+  flex: none;
+  width: 150px;
+  height: 44px;
+  accent-color: var(--accent);
+  background: transparent;
 }

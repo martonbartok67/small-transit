@@ -7,8 +7,8 @@ Every item gets a status, with one line saying why.
 
 Small Transit is a free browser game (a PWA). It has no business entity behind it, no accounts, no payments, and no data leaves the device.
 
-Last pass: 14 Dec 2026. Checked by:
-- `npm test` (43 tests).
+Last pass: 17 Dec 2026. Checked by:
+- `npm test` (44 tests).
 - `npm run build`.
 - Headless Chromium screenshots at 360×740, 390×844 and 768×1024 of: the title, new company (error, loading and success states), the game, and settings.
 
@@ -48,6 +48,8 @@ Last pass: 14 Dec 2026. Checked by:
 | No AI-slop tells | Apply | Removed: the light sweep on the CTA, the orange glow shadow, the glow ring on the selected map card, and the "✓" text glyph (now a drawn tick). There are no emoji, italics, reviews or external links. |
 | Frosted glass panels | Apply | At 78% opacity (muted text stays above 4.5:1 over bright meadow), the top bar, goal pill, toolbar, popovers, toasts, sheets and builder cards are translucent with an 18 to 22px backdrop blur and a 1px top highlight. Saver graphics (or Auto after it steps down) switches them to solid panels, so slow phones pay nothing. Sheets and builder cards use a denser glass (86%) so their rows stay readable. |
 | Premium 3D look | Apply | Sky dome with a horizon haze matching the fog, a lower sun for longer shadows, golden hour light, a shorter and brighter blue night, a lower camera at close zoom, noise-based meadow colours, headlamps after dark, waiting figures at stops and a tilt-shift blur on High. Checked with before and after phone screenshots by day, golden hour and night. |
+| Performance on slow phones | Apply | Measured with Playwright at 390×844 under 4× CPU throttling. Auto quality now steps down after 2 seconds below about 30 fps (it used to need 120 running frames and ignored frames over 100 ms, so it never stepped down). Shadow maps are 2048 on High and 1024 on Medium (4096 cost about 15% more GPU time for no visible gain). The terrain grid builds in 13 ms instead of about 300 ms, and the 2048 px ground texture is painted a few ms per frame after a small preview, so the title has no second-long stall. Frames are capped at 60, and a paused, still view skips the 3D render. |
+| Sound levels and volume | Apply | Every sound was rendered offline and measured (peak and A-weighted loudness). The breeze bed was as loud as the fanfare; it now sits about 15 dB under the cues, the horn and game-over sound were raised, and a limiter guards against clipping. Settings has a volume slider. |
 | Dark mode | Skip | The game UI is dark by design over a lit 3D map. A light theme would fight the night cycle. |
 
 ## 3. Motion

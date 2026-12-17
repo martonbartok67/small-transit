@@ -93,10 +93,38 @@ export function farmFields(world: World): { poly: Polygon; kind: number }[] {
  * The colour of the land, painted once per map: grass, golden hills, rock and snow on the
  * mountains, sandy banks, dark forest floor, ploughed fields and industry yards.
  */
-export function groundTexture(world: World, hf: HeightField): Texture {
-  const W = 2048;
+export function groundTexture(world: World, hf: HeightField, W = 2048): Texture {
+  const job = paintGround(world, hf, W);
+  while (job.next().done !== true);
+  return tex(job.canvas, false);
+}
+
+/**
+ * Paint the land a few rows at a time, so a slow phone never stalls on it: a small copy is
+ * painted at once and shown, and the full one replaces it a moment later.
+ */
+export function groundJob(world: World, hf: HeightField): { preview: Texture; step(budgetMs: number): Texture | null } {
+  const preview = groundTexture(world, hf, 384);
+  const job = paintGround(world, hf, 2048);
+  return {
+    preview,
+    step(budgetMs) {
+      const end = performance.now() + budgetMs;
+      while (performance.now() < end) if (job.next().done) return tex(job.canvas, false);
+      return null;
+    },
+  };
+}
+
+function paintGround(world: World, hf: HeightField, W: number): Generator<void, void> & { canvas: HTMLCanvasElement } {
   const H = Math.round((W * hf.ny) / hf.nx);
   const [c, ctx] = canvas(W, H);
+  const gen = paintRows(world, hf, W, H, ctx) as Generator<void, void> & { canvas: HTMLCanvasElement };
+  gen.canvas = c;
+  return gen;
+}
+
+function* paintRows(world: World, hf: HeightField, W: number, H: number, ctx: CanvasRenderingContext2D): Generator<void, void> {
   const img = ctx.createImageData(W, H);
   const grass = [122, 166, 80];
   const grass2 = [158, 188, 94];
@@ -141,6 +169,7 @@ export function groundTexture(world: World, hf: HeightField): Texture {
       img.data[o + 2] = col[2] * g;
       img.data[o + 3] = 255;
     }
+    if ((py & 15) === 15) yield;
   }
   ctx.putImageData(img, 0, 0);
   // World units to texture pixels.
@@ -203,7 +232,6 @@ export function groundTexture(world: World, hf: HeightField): Texture {
     poly(w);
     ctx.fill();
   }
-  return tex(c, false);
 }
 
 /** Grey noise for close-up ground detail, tiled across the land. */
