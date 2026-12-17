@@ -13,7 +13,7 @@ import { dock, loadOf, resyncVehicles, segPath, updateVehicle } from './vehicles
 export const LINE_SPACING: Record<Mode, number> = { rail: 9, road: 7 };
 export const LINE_COLORS = 8;
 /** Bump when the save layout changes; older saves are then ignored. */
-export const SAVE_VERSION = 7;
+export const SAVE_VERSION = 8;
 
 /** Seconds between passenger spawning, cargo production and patience updates. */
 const TICK = 0.5;
@@ -32,6 +32,8 @@ export interface Way {
   length: number;
   /** Lines sharing this way; each gets its own parallel track or lane. */
   lanes: number;
+  /** What building it cost (missing in older saves). */
+  cost?: number;
 }
 
 interface DemandCache {
@@ -308,7 +310,10 @@ export class World {
     this.turnCycle();
     const bankrupt = this.econ.closeMonth();
     if (this.monthIndex % 12 === 0) {
-      this.events.push({ type: 'yearEnd', review: this.yearReview() });
+      const review = this.yearReview();
+      // A challenge for the new year once the opening is over.
+      if (this.progress.done) this.desk.newYear(this, { year: review.year, riders: review.riders, cargo: review.cargo, operating: Economy.operating(this.econ.year), income: review.income });
+      this.events.push({ type: 'yearEnd', review });
       this.econ.closeYear();
       const year = this.date().year;
       for (const m of Object.values(VEHICLES)) {
@@ -981,7 +986,7 @@ export class World {
         const way = this.ways.get(k);
         if (way) way.lanes = ids.length;
         else {
-          const fresh: Way = { mode: l.mode, key: k, path: base.path, length: polylineLength(base.path), lanes: ids.length };
+          const fresh: Way = { mode: l.mode, key: k, path: base.path, length: polylineLength(base.path), lanes: ids.length, cost: Math.round(base.cost) };
           this.ways.set(k, fresh);
           cleared.push(fresh);
         }
@@ -1263,8 +1268,8 @@ export class World {
       for (const st of w.stops) if (st.mode === 'rail') blockAlong(w.lots, [st.pos, st.pos], STATION_CLEARANCE);
       w.refreshCatchment();
       w.router.invalidate();
-      // Goals reached before they paid bonuses are marked done quietly.
-      if (raw.v < 7) w.desk.latchGoals(w);
+      // Goals reached before they paid bonuses (or before they existed) are marked done quietly.
+      if (raw.v < 8) w.desk.latchGoals(w);
       // Lines from before place names ("Rail 1") take the names of the towns they join.
       for (const l of w.lines) if (/^(Rail|Road) \d+$/.test(l.name)) l.name = w.lineName(l.mode, l.stops, l.loop, l.id);
       return w;
@@ -1275,9 +1280,17 @@ export class World {
 
   // ---------- reports ----------
 
-  /** Cash minus loan plus what the fleet would sell for. */
+  /** Cash minus loan plus what the fleet would sell for and the book value of track, roads and stops. */
   companyValue(): number {
-    return this.econ.cash - this.econ.loan + this.vehicles.reduce((n, v) => n + this.saleValue(v), 0);
+    return this.econ.cash - this.econ.loan + this.vehicles.reduce((n, v) => n + this.saleValue(v), 0) + this.networkValue();
+  }
+
+  /** Track, roads and stops at part of what they cost to build. */
+  networkValue(): number {
+    let n = 0;
+    for (const w of this.ways.values()) n += w.cost ?? (w.mode === 'rail' ? w.length * CONFIG.way.rail.build : 0);
+    for (const s of this.stops) n += CONFIG.stop[s.mode].price;
+    return n * CONFIG.bookValue;
   }
 
   coverage(): number {
@@ -1375,6 +1388,10 @@ function upgrade(d: any, fresh: World): any | null {
   if (d.v === 6) {
     // Version 7 adds goal bonuses and the year review; nothing to convert.
     d = { ...d, v: 7, yearMark: null };
+  }
+  if (d.v === 7) {
+    // Version 8 adds mid-game goals and yearly challenges; goals already reached are latched quietly on load.
+    d = { ...d, v: 8, desk: { challenge: null, ...d.desk } };
   }
   return d.v === SAVE_VERSION ? d : null;
 }

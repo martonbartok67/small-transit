@@ -124,6 +124,14 @@ function advice(w: World): Goal | null {
   if (!w.vehicles.some((v) => v.type.carries === 'cargo')) {
     return { key: 'a-cargo', title: 'Try freight', sub: 'Trucks from a farm to the food plant', act: 'goal-freight', fill: 0, badge: null, urgent: false };
   }
+  // This year's challenge runs out on 31 December, so it comes before the open-ended career goals.
+  const ch = w.desk.challenge;
+  if (ch && !ch.done) {
+    const v = w.desk.challengeValue(w);
+    const f = (x: number) => (ch.kind === 'profit' ? money(x) : fmt(x));
+    const left = 12 - (w.month % 12);
+    return { key: `a-ch${ch.year}`, title: ch.title, sub: `${f(Math.max(0, v))} of ${f(ch.target)} · bonus ${money(ch.reward)} · ${left} ${left === 1 ? 'month' : 'months'} left`, act: 'contracts', fill: Math.max(0, Math.min(1, v / ch.target)), badge: null, urgent: false };
+  }
   const g = w.desk.goals(w).find((x) => !w.desk.goalsDone.includes(x.key));
   if (g) {
     const v = g.format === 'money' ? money(g.value) : fmt(g.value);

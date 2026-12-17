@@ -252,7 +252,7 @@ export type SimEvent =
   | { type: 'breakdown'; vehicle: number }
   | { type: 'step'; step: number; reward: number }
   | { type: 'unlock'; feature: import('./progress').Feature }
-  | { type: 'goal'; key: string; title: string; reward: number; rank: number | null }
+  | { type: 'goal'; key: string; title: string; reward: number; rank: number | null; challenge?: boolean }
   | { type: 'yearEnd'; review: YearReview };
 
 /** The company's year at a glance, for the review card on 1 January. */
