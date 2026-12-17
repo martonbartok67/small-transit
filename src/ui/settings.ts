@@ -3,19 +3,22 @@ export type Graphics = 'auto' | 'high' | 'saver';
 
 export interface Settings {
   sound: boolean;
+  /** Sound volume, 0 to 1. */
+  volume: number;
   haptics: boolean;
   traffic: boolean;
   graphics: Graphics;
 }
 
 const KEY = 'st-settings';
-const DEFAULTS: Settings = { sound: true, haptics: true, traffic: true, graphics: 'auto' };
+const DEFAULTS: Settings = { sound: true, volume: 0.8, haptics: true, traffic: true, graphics: 'auto' };
 
 function load(): Settings {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}');
     const s: Settings = { ...DEFAULTS, ...(raw && typeof raw === 'object' ? raw : {}) };
     if (!['auto', 'high', 'saver'].includes(s.graphics)) s.graphics = 'auto'; // older 'balanced'
+    if (typeof s.volume !== 'number' || !(s.volume >= 0 && s.volume <= 1)) s.volume = DEFAULTS.volume;
     return s;
   } catch {
     return { ...DEFAULTS };

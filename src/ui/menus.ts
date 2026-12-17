@@ -103,6 +103,13 @@ export class Menus {
     this.el.addEventListener('click', (e) => this.onClick(e));
     this.el.addEventListener('input', (e) => {
       const t = e.target as HTMLInputElement;
+      if (t.name === 'volume') {
+        this.settings.volume = Number(t.value) / 100;
+        const out = t.parentElement?.querySelector('small');
+        if (out) out.textContent = `${t.value}%`;
+        this.cb.settingsChanged();
+        return;
+      }
       if (t.name === 'company') {
         this.setup.name = t.value;
         if (this.nameError && t.value.trim().length >= 2) {
@@ -322,7 +329,8 @@ export class Menus {
     return `<div class="panel-wrap${inGame ? ' scrim' : ''}"><div class="panel settings-panel">
       <header><button class="round" data-m="close-settings" aria-label="Back">${BACK}</button><div><small>Preferences</small><h2>Settings</h2></div></header>
       <div class="group">
-        ${sw('sound', 'Sound effects', 'Chimes for deliveries, stations and month ends')}
+        ${sw('sound', 'Sound', 'Chimes, coins and the sounds of the valley')}
+        ${s.sound ? `<label class="set-row vol-row"><span><b>Volume</b><small>${Math.round(s.volume * 100)}%</small></span><input type="range" name="volume" min="0" max="100" step="5" value="${Math.round(s.volume * 100)}" aria-label="Volume"></label>` : ''}
         ${sw('haptics', 'Vibration', 'A light tick when a line snaps to a stop')}
         ${sw('traffic', 'Town traffic', 'Cars on the streets and country roads')}
       </div>

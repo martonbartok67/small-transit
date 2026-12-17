@@ -9,6 +9,7 @@ import type { Tool } from './editor';
 import { placeName, type LinkPlan, type Place } from '../sim/planner';
 import { FEATURE_INTRO, type Feature } from '../sim/progress';
 import { coach, goal, type Coach } from './guide';
+import type { Vec2 } from '../sim/geom';
 
 export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const COARSE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
@@ -109,6 +110,8 @@ export interface HudCallbacks {
   plan(act: 'build' | 'cancel' | 'mode' | 'extend', arg: string): void;
   /** Goal pill shortcuts that set up a line plan between two places. */
   goalLink(a: Place, b: Place): void;
+  /** Bring a map point into view (the place the guide points at). */
+  reveal(p: Vec2): void;
   /** An intro card or a celebration opened (true) or closed (false). */
   modal(open: boolean): void;
 }
@@ -172,6 +175,7 @@ export class Hud {
   private cheerTimer = 0;
   /** Feature intro cards waiting to be shown, first one showing. */
   private intros: Feature[] = [];
+  private tool: Tool = 'select';
   private stack: Sheet[] = [];
   private layersOpen = false;
   private touching = false;
@@ -368,6 +372,8 @@ export class Hud {
       case 'tool':
         this.layersOpen = false;
         this.advOpen = false;
+        // The goal pill only ever switches a tool on.
+        if (el.classList.contains('objective') && this.tool === arg) return;
         return this.cb.setTool(arg as Tool);
       case 'adv':
         this.advOpen = !this.advOpen;
@@ -566,6 +572,7 @@ export class Hud {
 
   update(s: HudState, now = performance.now()): void {
     const w = (this.world = s.world);
+    this.tool = s.tool;
     const { year, month } = w.date();
     const cash = w.econ.cash;
     const ui = { tool: s.tool, linkA: s.linkA, plan: s.plan, sheet: this.sheet?.kind ?? null, sheetLine: this.sheet?.kind === 'line' ? this.sheet.id : -1 };
@@ -684,7 +691,8 @@ export class Hud {
     const el = this.coachEl;
     // A rounded box around a button, or a circle on the map.
     let pt: { x: number; y: number; w: number; h: number; round: string } | null = null;
-    if (c && s.started && !(this.sheet && c.sel?.startsWith('.bar')) && this.intros.length === 0 && this.help === null && !this.advOpen && !this.layersOpen) {
+    const blocked = this.intros.length > 0 || this.help !== null || this.review !== null || this.cheers.length > 0 || this.advOpen || this.layersOpen;
+    if (c && s.started && !blocked && !(this.sheet && (c.sel?.startsWith('.bar') || c.at))) {
       if (c.sel) {
         const target = document.querySelector<HTMLElement>(`#hud ${c.sel}`);
         const r = target?.getBoundingClientRect();
@@ -694,7 +702,14 @@ export class Hud {
         }
       } else if (c.at) {
         const p = s.toScreen(c.at);
-        pt = { x: Math.max(40, Math.min(window.innerWidth - 40, p.x)), y: Math.max(120, Math.min(window.innerHeight - 140, p.y)), w: 68, h: 68, round: '50%' };
+        const ins = this.insets();
+        const inside = p.x > 24 && p.x < window.innerWidth - 24 && p.y > ins.top + 24 && p.y < window.innerHeight - ins.bottom - 24;
+        // A ring off screen would point at nothing: bring the place into view instead.
+        if (inside) pt = { x: p.x, y: p.y, w: 68, h: 68, round: '50%' };
+        else if (performance.now() - this.coachFlown > 2500) {
+          this.coachFlown = performance.now();
+          this.cb.reveal(c.at);
+        }
       }
     }
     if (!c || !pt) {
@@ -718,6 +733,8 @@ export class Hud {
     bubble.classList.toggle('below', below);
     bubble.style.setProperty('--ax', `${pt.x - bx}px`);
   }
+
+  private coachFlown = -1e9;
 
   private renderSheet(w: World): void {
     const sh = this.sheet;
@@ -1239,8 +1256,10 @@ export class Hud {
   // ---------- overlays ----------
 
   private renderOverlay(): void {
-    const f = this.intros[0];
-    const r = this.review;
+    // A card waits until the celebration in front of it has finished, so the two never overlap.
+    const waiting = this.cheers.length > 0 && this.help === null;
+    const f = waiting ? undefined : this.intros[0];
+    const r = waiting ? null : this.review;
     this.set(this.overlay, 'overlay', this.help !== null ? `help:${this.help}` : f ? `intro:${f}` : r ? `year:${r.year}` : 'none', () =>
       this.help !== null ? this.helpCard() : f ? this.introCard(f) : r ? this.yearCard(r) : '',
     );

@@ -67,7 +67,7 @@ import {
   farmFields,
   ballastTexture,
   detailTexture,
-  groundTexture,
+  groundJob,
   puffTexture,
   railTexture,
   roadTexture,
@@ -233,6 +233,21 @@ export class Renderer3D {
   private h = 0;
   private dpr = 1;
   private hf: HeightField | null = null;
+  private terrain: Mesh | null = null;
+  private ground: ReturnType<typeof groundJob> | null = null;
+
+  /** Paint more of the full ground texture, a few ms a frame, and swap it in when done. */
+  private paintGround(): void {
+    const job = this.ground;
+    if (!job || !this.terrain) return;
+    const full = job.step(6);
+    if (!full) return;
+    const m = this.terrain.material as MeshStandardMaterial;
+    full.flipY = true;
+    m.map = full;
+    job.preview.dispose();
+    this.ground = null;
+  }
 
   private tex = {
     detail: detailTexture(),
@@ -303,7 +318,7 @@ export class Renderer3D {
     this.glass.userData.shared = true;
     this.ghostMat.userData.shared = true;
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(4096, 4096);
+    this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 1.2;
     this.skyDome.renderOrder = -10;
@@ -350,22 +365,33 @@ export class Renderer3D {
     o.height = Math.round(this.h * odpr);
   }
 
-  /** Lower the quality a step when frames take too long for a while (only in auto mode). */
+  /**
+   * Auto quality: lower the quality a step when frames are slow for a couple of seconds.
+   * Measured in time, not frames, so a slow phone gives up on shadows within seconds.
+   */
   private adapt(dt: number): void {
-    if (!this.autoQuality) return;
+    if (!this.autoQuality || this.quality === 'low') return;
+    // Skip the first second after a change (shaders compile, textures upload) and long gaps (tab switches).
+    this.adaptWarm += dt;
+    if (this.adaptWarm < 1 || dt > 1) return;
     this.frameTimes.push(dt);
-    if (this.frameTimes.length < 120) return;
-    const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
+    const sum = this.frameTimes.reduce((a, b) => a + b, 0);
+    if (sum < 2) return;
+    const avg = sum / this.frameTimes.length;
     this.frameTimes.length = 0;
-    if (avg > 0.05 && this.quality !== 'low') this.applyQuality(this.quality === 'high' ? 'medium' : 'low');
+    // Below about 30 frames a second, step down.
+    if (avg > 0.036) this.applyQuality(this.quality === 'high' ? 'medium' : 'low');
   }
+  private adaptWarm = 0;
 
   private applyQuality(q: 'high' | 'medium' | 'low'): void {
     if (q === this.quality) return;
     this.quality = q;
+    this.adaptWarm = 0;
+    this.frameTimes.length = 0;
     this.gl.shadowMap.enabled = q !== 'low';
     this.sun.castShadow = q !== 'low';
-    this.sun.shadow.mapSize.set(q === 'high' ? 4096 : 2048, q === 'high' ? 4096 : 2048);
+    this.sun.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
     // Shadow support is baked into each shader: recompile them.
@@ -403,7 +429,11 @@ export class Renderer3D {
     const hf = (this.hf = heightField(world.map));
     this.cam.heightAt = hf.at;
     this.loupeCam.heightAt = hf.at;
-    this.land.add(terrainMesh(hf, groundTexture(world, hf), this.tex.detail));
+    // A small ground texture now; the full one is painted over the next frames (see paintGround).
+    this.ground?.preview.dispose();
+    this.ground = groundJob(world, hf);
+    this.terrain = terrainMesh(hf, this.ground.preview, this.tex.detail);
+    this.land.add(this.terrain);
     this.land.add(hedgeMeshes(hf, farmFields(world)));
     this.water = waterMesh(hf, this.tex.water);
     this.land.add(this.water);
@@ -925,13 +955,15 @@ void main() {
   }
 
   draw(world: World, editor: Editor, now: number): void {
-    const dt = Math.min(0.1, Math.max(0, (now - (this.lastNow || now)) / 1000));
+    const raw = Math.max(0, (now - (this.lastNow || now)) / 1000);
+    const dt = Math.min(0.1, raw);
     this.lastNow = now;
     const c = this.gl.domElement;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     if (c.clientWidth !== this.w || c.clientHeight !== this.h || (dpr !== this.dpr && this.quality === 'high')) this.resize();
     this.cam.setViewport(0, this.insets.top, this.w, this.h - this.insets.top - this.insets.bottom, this.w, this.h);
     this.syncMap(world);
+    this.paintGround();
     this.syncHouses(world);
     this.syncWays(world);
     this.syncGuides(world);
@@ -942,7 +974,7 @@ void main() {
     const running = world.time !== this.lastSim;
     const simDt = running && this.lastSim >= 0 ? Math.max(0, Math.min(0.5, world.time - this.lastSim)) : 0;
     this.lastSim = world.time;
-    if (simDt > 0) this.adapt(dt);
+    this.adapt(raw);
     this.lighting(simDt);
 
     // Stops pop up when built; pumpjacks nod; smoke rises.
@@ -968,13 +1000,27 @@ void main() {
     this.drawVehicles(world, emit);
     this.drawPeople(world);
 
+    // While the game is paused and the view still, the last frame is still right: skip the GPU work.
+    const gh = editor.ghost();
+    const still = [world.time, this.cam.x, this.cam.y, this.cam.zoom, this.cam.yaw, this.w, this.h, this.dpr, this.insets.top, this.insets.bottom, this.houseKey, this.wayKey, this.stopKey, this.lineKey, this.treeKey, this.quality, this.layer, this.ground ? 1 : 0, gh ? `${gh.pos.x},${gh.pos.y},${gh.ok}` : '', this.cinematic].join('|');
+    const skip = !running && still === this.stillKey && !(editor.editing && editor.touch);
+    this.stillKey = still;
+    if (skip) {
+      this.drawOverlay(world, editor, now);
+      return;
+    }
     const cam = this.cam.sync();
     this.skyDome.position.copy(cam.position);
     this.skyDome.scale.setScalar(cam.far * 0.9);
     this.puffs.material.uniforms.uScale.value = (this.h * this.dpr) / (2 * Math.tan((cam.fov * Math.PI) / 360));
     this.gl.setScissorTest(false);
     this.gl.render(this.scene, cam);
+    this.drawOverlay(world, editor, now);
+  }
+  private stillKey = '';
 
+  /** Lines, labels and money pops on the 2D canvas over the scene. */
+  private drawOverlay(world: World, editor: Editor, now: number): void {
     const ctx = this.ctx;
     const odpr = this.overlayCanvas.width / Math.max(1, this.w);
     ctx.setTransform(odpr, 0, 0, odpr, 0, 0);

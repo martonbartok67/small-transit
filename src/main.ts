@@ -204,15 +204,25 @@ function stepFlight(dt: number): void {
   cam.lookAt({ x: f.x0 + (f.x1 - f.x0) * k, y: f.y0 + (f.y1 - f.y0) * k }, Math.exp(Math.log(f.z0) + (Math.log(f.z1) - Math.log(f.z0)) * k));
   if (f.t >= f.dur) flight = null;
 }
-/** Fly so that all these points fit the map area with a margin. */
+/** Fly so that all these points fit the map area with a margin (labels need room above them). */
 function frameView(points: Vec2[]): void {
   const xs = points.map((p) => p.x);
   const ys = points.map((p) => p.y);
   const mid = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
-  const span = Math.max(400, Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)));
   const vp = cam.viewport;
-  const zoom = Math.max(cam.minZoom, Math.min(0.6, (Math.min(vp.w, vp.h * 0.8) * 0.78) / span));
-  flyTo(mid, zoom);
+  // Perspective and the turned view make a guess unreliable: try zooms on the real camera.
+  const saved = { x: cam.x, y: cam.y, zoom: cam.zoom };
+  const fits = (z: number) => {
+    cam.lookAt(mid, z);
+    return points.every((p) => {
+      const s = cam.toScreen(p);
+      return s.x > vp.x + 60 && s.x < vp.x + vp.w - 60 && s.y > vp.y + 70 && s.y < vp.y + vp.h - 30;
+    });
+  };
+  let zoom = 0.6;
+  while (zoom > cam.minZoom && !fits(zoom)) zoom *= 0.9;
+  cam.lookAt({ x: saved.x, y: saved.y }, saved.zoom);
+  flyTo(mid, Math.max(cam.minZoom, zoom));
 }
 
 /** Build the plan on the card: stops, way and first vehicle in one go, with an undo-free check. */
@@ -329,6 +339,10 @@ const hud = new Hud(document.getElementById('hud')!, {
     const plan = editor.plan;
     setTimeout(() => editor.plan === plan && frameView(plan.ends.map((e) => e.pos)), 60);
   },
+  reveal: (p) => {
+    const from = editor.linkA ? placePos(world, editor.linkA) : null;
+    frameView(from ? [from, p] : [p]);
+  },
   modal: (open) => {
     if (open) {
       speedBeforeModal = speed || speedBeforeModal;
@@ -403,6 +417,7 @@ const menus = new Menus(document.getElementById('menus')!, MAPS, settings, {
 
 function applySettings(): void {
   audio.muted = !settings.sound;
+  audio.volume = settings.volume;
   if (renderer instanceof Renderer3D) {
     renderer.setGraphics(settings.graphics);
     renderer.trafficOn = settings.traffic;
@@ -597,6 +612,11 @@ let acc = 0;
 let tiltOn = false;
 let lowOn = false;
 function frame(now: number) {
+  // At most 60 frames a second: a 120 Hz phone gains nothing from drawing twice as often.
+  if (now - last < 1000 / 64) {
+    requestAnimationFrame(frame);
+    return;
+  }
   const elapsed = Math.min(0.1, (now - last) / 1000);
   last = now;
   if (!started && !menus.open) menus.title(readMeta());
@@ -675,6 +695,8 @@ function frame(now: number) {
       }
     } else if (ev.type === 'step') {
       const s = STEPS[ev.step];
+      // The next step starts from the map: close the sheet the last one was done in.
+      if (ev.step >= 1) hud.openSheet(null);
       const fare = fareWindow.reduce((n, f) => n + f.amount, 0);
       const amount = s.key === 'fare' ? fare : ev.reward;
       hud.celebrate(s.cheer, amount, ev.step + 1 < STEPS.length ? `Step ${ev.step + 1} of ${STEPS.length} done` : 'Opening complete');

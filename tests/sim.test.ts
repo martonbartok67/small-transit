@@ -655,6 +655,23 @@ describe('guided opening and two-tap building', () => {
     expect(w.progress.done).toBe(true);
   });
 
+  it('keeps pointing the way in the last opening step when the player taps a station', async () => {
+    const { GREATER } = await import('../src/sim/maps/greater');
+    const { planLink, buildLink, suggestFirstLink, suggestNextTown } = await import('../src/sim/planner');
+    const { coach, goal } = await import('../src/ui/guide');
+    const w = new World(GREATER, 2);
+    const [a, b] = suggestFirstLink(w);
+    const line = must(buildLink(w, planLink(w, 'rail', { kind: 'town', id: a }, { kind: 'town', id: b })));
+    w.progress.step = 4;
+    const [from, to] = suggestNextTown(w)!;
+    // The goal pill plans the suggested extension in one tap.
+    expect(goal(w)!.act).toBe(`goal-link:${from}.${to}`);
+    // Tapping the station in the suggested town counts as tapping the town.
+    const station = line.stops.map((id) => w.stopById(id)!).find((s) => s.town === from)!;
+    const ui = { tool: 'link' as const, linkA: { kind: 'stop' as const, id: station.id }, plan: null, sheet: null, sheetLine: -1 };
+    expect(coach(w, ui)?.text).toBe(`Now tap ${w.towns[to].name}`);
+  });
+
   it('plans a bus loop around a town tapped twice, and it carries people', async () => {
     const { planLink, buildLink } = await import('../src/sim/planner');
     const w = new World(VALLEY, 3);
