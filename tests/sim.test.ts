@@ -733,7 +733,7 @@ describe('career goals and reviews', () => {
     w.skipOpening();
     runMonths(w, 24, sensible);
     expect(w.over).toBeNull();
-    const goals = w.events.filter((e) => e.type === 'goal');
+    const goals = w.events.filter((e) => e.type === 'goal' && !e.challenge);
     // A sensible company reaches its first bonus goals within the first year or two.
     for (const key of ['line', 'towns3', 'pax1k', 'cargo1', 'lines5', 'fleet10']) expect(w.desk.goalsDone).toContain(key);
     expect(goals.map((e) => (e.type === 'goal' ? e.key : ''))).toEqual(w.desk.goalsDone);
@@ -771,6 +771,78 @@ describe('career goals and reviews', () => {
     const back = must(World.load(VALLEY, w.save()) ?? 'reload failed');
     expect(back.yearMark).toEqual(w.yearMark);
   }, 60_000);
+
+  it('counts track, roads and stops toward company worth, so building is not a loss on paper', () => {
+    const w = new World(VALLEY, 1);
+    w.skipOpening();
+    const before = w.companyValue();
+    const [a, b] = [...w.towns].sort((x, y) => y.pop - x.pop);
+    const sa = must(w.placeStop('rail', a.center));
+    const sb = must(w.placeStop('rail', b.center));
+    const line = must(w.commitLine(null, 'rail', [sa.id, sb.id], false));
+    must(w.addVehicle(line.id));
+    const spent = before - w.econ.cash;
+    expect(spent).toBeGreaterThan(200_000);
+    expect(w.networkValue()).toBeGreaterThan(0);
+    // Building costs some worth (the rest of the cost is sunk), but far less than the cash spent.
+    expect(before - w.companyValue()).toBeLessThan(spent * 0.5);
+    expect(w.companyValue()).toBeGreaterThan(before * 0.75);
+    // The value survives a save.
+    const back = must(World.load(VALLEY, w.save()) ?? 'reload failed');
+    expect(back.companyValue()).toBeCloseTo(w.companyValue(), -1);
+  });
+
+  it('sets a challenge each January from the year before, pays it once when met, and keeps it through a save', () => {
+    const w = new World(VALLEY, 3);
+    w.skipOpening();
+    runMonths(w, 12, sensible);
+    const c = w.desk.challenge!;
+    expect(c).toBeTruthy();
+    expect(c.year).toBe(CONFIG.startYear + 1);
+    expect(c.kind).toBe('pax');
+    const review = w.events.find((e) => e.type === 'yearEnd');
+    if (review?.type !== 'yearEnd') throw new Error('no review');
+    // A little more than last year, and never a step back.
+    expect(c.target).toBeGreaterThan(review.review.riders);
+    expect(c.target).toBeLessThan(review.review.riders * 1.5 + 600);
+    expect(c.reward).toBeGreaterThanOrEqual(50_000);
+    const back = must(World.load(VALLEY, w.save()) ?? 'reload failed');
+    expect(back.desk.challenge).toEqual(c);
+    // Meet it: the bonus is paid once and announced as a challenge.
+    w.events.length = 0;
+    w.delivered = c.base + c.target;
+    const cash = w.econ.cash;
+    runMonths(w, 0.1);
+    expect(w.desk.challenge!.done).toBe(true);
+    const ev = w.events.filter((e) => e.type === 'goal' && e.challenge);
+    expect(ev.length).toBe(1);
+    expect(w.econ.cash).toBeGreaterThan(cash + c.reward * 0.9);
+    runMonths(w, 0.2);
+    expect(w.events.filter((e) => e.type === 'goal' && e.challenge).length).toBe(1);
+    // The next January brings a different kind of challenge.
+    runMonths(w, 12);
+    expect(w.desk.challenge!.year).toBe(CONFIG.startYear + 2);
+    expect(w.desk.challenge!.kind).not.toBe('pax');
+  }, 60_000);
+
+  it('keeps career goals coming through the middle years', () => {
+    for (const seed of [1, 2]) {
+      const w = new World(VALLEY, seed);
+      w.skipOpening();
+      const at: number[] = [];
+      runMonths(w, 72, (w) => {
+        sensible(w);
+        for (const c of w.desk.offers) w.desk.accept(w, c.id);
+        while (at.length < w.desk.goalsDone.length) at.push(w.month);
+      });
+      expect(w.over).toBeNull();
+      // From the first year to the sixth, no more than a year passes without a goal.
+      const mid = [12, ...at.filter((m) => m >= 12), 72];
+      const gaps = mid.slice(1).map((m, k) => m - mid[k]);
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(12);
+      expect(at.length).toBeGreaterThanOrEqual(17);
+    }
+  }, 120_000);
 
   it('marks goals reached in an older save as done without paying for them again', () => {
     const w = new World(VALLEY, 2);

@@ -676,7 +676,7 @@ function frame(now: number) {
     } else if (ev.type === 'goal') {
       // The opening celebrates its own steps; career goals take over after it.
       if (!world.progress.done || (ev.reward <= 0 && ev.rank === null)) continue;
-      hud.celebrate(ev.title, ev.reward, ev.rank !== null ? `Goal reached · now a ${RANKS[ev.rank]}` : 'Goal reached');
+      hud.celebrate(ev.title, ev.reward, ev.challenge ? 'Challenge met' : ev.rank !== null ? `Goal reached · now a ${RANKS[ev.rank]}` : 'Goal reached');
       audio.fanfare();
       buzz([20, 40, 20, 40, 60]);
     } else if (ev.type === 'news') {

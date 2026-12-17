@@ -1221,7 +1221,7 @@ export class Hud {
     };
     const toNext = d.toNextRank();
     return {
-      key: `contracts|${m}|${d.list.map((c) => `${c.id}${c.state}${Math.floor(c.progress)}`).join(',')}|${d.goalsDone.length}|${goals.map((g) => Math.floor((Math.max(0, g.value) / g.target) * 50)).join('')}`,
+      key: `contracts|${m}|${d.list.map((c) => `${c.id}${c.state}${Math.floor(c.progress)}`).join(',')}|${d.goalsDone.length}|${d.challenge ? `${d.challenge.year}${d.challenge.done}${Math.floor((d.challengeValue(w) / d.challenge.target) * 50)}` : ''}|${goals.map((g) => Math.floor((Math.max(0, g.value) / g.target) * 50)).join('')}`,
       title: 'Contracts',
       sub: `${RANKS[rank]} · ${d.done} done${d.failed ? ` · ${d.failed} missed` : ''}`,
       body: `<h3>Active <small>${active.length} of ${MAX_ACTIVE}</small></h3>
@@ -1229,10 +1229,25 @@ export class Hud {
         <h3>Offers</h3>
         ${offers.length ? offers.map(offerCard).join('') : '<p class="hint">No offers right now. A new one arrives each month.</p>'}
         ${full && offers.length ? '<p class="hint">Finish an active contract before taking another.</p>' : ''}
+        ${this.challengeBlock(w)}
         <h3>Career goals <small>${RANKS[rank]}${toNext > 0 ? ` · ${plural(toNext, 'goal')} to ${RANKS[rank + 1]}` : ''}</small></h3>
         <div class="goals">${goals.map(goalRow).join('')}</div>`,
       live: {},
     };
+  }
+
+  /** This year's challenge, as a row like a goal's. */
+  private challengeBlock(w: World): string {
+    const c = w.desk.challenge;
+    if (!c) return '';
+    const v = Math.max(0, w.desk.challengeValue(w));
+    const f = (x: number) => (c.kind === 'profit' ? money(x) : round(x));
+    const left = 12 - (w.month % 12);
+    return `<h3>Challenge for ${c.year} <small>${c.done ? 'met' : `${plural(left, 'month')} left`}</small></h3>
+      <div class="goals"><div class="goal${c.done ? ' done' : ''}"><span class="tick">${c.done ? '✓' : ''}</span><em class="g-bonus">${money(c.reward)}</em><span class="grow">${esc(c.title)}${
+        c.done ? '' : `<span class="meter"><span class="bar-track"><i style="width:${Math.min(100, (v / c.target) * 100)}%"></i></span><small>${f(v)} / ${f(c.target)}</small></span>`
+      }</span></div></div>
+      <p class="hint">A new challenge comes each January, set a little above how the last year went.</p>`;
   }
 
   private newsView(w: World): View {
@@ -1278,6 +1293,7 @@ export class Hud {
         : `Your lines made ${money(r.operating)} after running costs. Track and vehicles cost ${money(r.invested)}, and they keep earning for years.`
       : 'Running costs were more than income. Look for lines that lose money, and add vehicles where people wait.';
     const goal = w.desk.goals(w).find((g) => !w.desk.goalsDone.includes(g.key));
+    const ch = w.desk.challenge && w.desk.challenge.year === r.year + 1 ? w.desk.challenge : null;
     const fmt = (g: NonNullable<typeof goal>, x: number) => (g.format === 'money' ? money(x) : round(x));
     const sign = (x: number) => `${x >= 0 ? '+' : '−'}${money(Math.abs(x))}`;
     return `<div class="overlay"><div class="card intro year" role="dialog" aria-label="${r.year} in review">
@@ -1293,7 +1309,7 @@ export class Hud {
         ${stat('Worth', static_(`${money(r.valueEnd)} <small class="${change < 0 ? 'neg' : 'pos'}">${pctChange >= 0 ? '+' : ''}${pctChange}%</small>`))}
       </div>
       ${r.best ? `<p class="yr-best">Best line: <b>${esc(r.best.name)}</b>, ${money(r.best.profit)} profit.</p>` : ''}
-      ${goal ? `<div class="yr-goal"><small>Next goal${goal.reward ? ` · bonus ${money(goal.reward)}` : ''}</small><b>${esc(goal.title)}</b><span class="meter"><span class="bar-track"><i style="width:${Math.min(100, (Math.max(0, goal.value) / goal.target) * 100)}%"></i></span><small>${fmt(goal, Math.max(0, goal.value))} / ${fmt(goal, goal.target)}</small></span></div>` : ''}
+      ${ch ? `<div class="yr-goal"><small>Challenge for ${ch.year} · bonus ${money(ch.reward)}</small><b>${esc(ch.title)}</b></div>` : goal ? `<div class="yr-goal"><small>Next goal${goal.reward ? ` · bonus ${money(goal.reward)}` : ''}</small><b>${esc(goal.title)}</b><span class="meter"><span class="bar-track"><i style="width:${Math.min(100, (Math.max(0, goal.value) / goal.target) * 100)}%"></i></span><small>${fmt(goal, Math.max(0, goal.value))} / ${fmt(goal, goal.target)}</small></span></div>` : ''}
       <button class="primary wide" data-act="year-close">On to ${r.year + 1}</button>
     </div></div>`;
   }

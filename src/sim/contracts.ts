@@ -1,4 +1,5 @@
 import { CARGO_LABEL, CONFIG, INDUSTRY, TOWN_CARGO } from './config';
+import { Economy } from './economy';
 import { dist } from './geom';
 import { Rng } from './rng';
 import type { Cargo, Freight, Mode, Stop } from './types';
@@ -44,9 +45,21 @@ export interface Goal {
   reward: number;
 }
 
+/** A target for one calendar year, set from how the year before went. */
+export interface Challenge {
+  year: number;
+  kind: 'pax' | 'cargo' | 'profit';
+  title: string;
+  /** Counter at the start of the year (passengers or cargo); 0 for profit. */
+  base: number;
+  target: number;
+  reward: number;
+  done: boolean;
+}
+
 export const RANKS = ['Newcomer', 'Local carrier', 'District operator', 'Regional company', 'Valley railway', 'Transport empire'];
 /** Goals needed for each rank. Early ranks come quickly; later ones take years. */
-export const RANK_AT = [0, 2, 5, 8, 11, 14];
+export const RANK_AT = [0, 2, 6, 11, 16, 21];
 
 const MAX_OFFERS = 3;
 export const MAX_ACTIVE = 3;
@@ -61,6 +74,8 @@ export class ContractDesk {
   done = 0;
   failed = 0;
   goalsDone: string[] = [];
+  /** This year's challenge, from the second year on. */
+  challenge: Challenge | null = null;
   rng: Rng;
   /** Contracts switch on during the guided opening; until then the board stays empty. */
   opened = false;
@@ -310,29 +325,99 @@ export class ContractDesk {
       if (t >= 0) served.add(t);
     }
     const vehicles = w.vehicles.length;
-    // In the order a typical company reaches them: one every few minutes at first, then every few years.
+    const lineBest = w.lines.reduce((n, l) => Math.max(n, l.profitLast), 0);
+    const month = Economy.operating(w.econ.last);
+    // In the order a typical company reaches them: one every few minutes at first, then one or two a year.
+    // Bonuses matter most early on; later goals pay a steady $150k to $200k, so a big company has to earn its own way.
     return [
       { key: 'line', title: 'Open your first line', value: w.lines.length, target: 1, format: 'n', reward: 0 },
       { key: 'towns3', title: 'Serve three towns', value: served.size, target: 3, format: 'n', reward: 0 },
-      { key: 'pax1k', title: 'Carry 1,000 passengers', value: w.delivered, target: 1000, format: 'n', reward: 40_000 },
       { key: 'cargo1', title: 'Make a freight delivery', value: w.deliveredCargo, target: 1, format: 'n', reward: 40_000 },
+      { key: 'pax1k', title: 'Carry 1,000 passengers', value: w.delivered, target: 1000, format: 'n', reward: 40_000 },
+      { key: 'lines5', title: 'Run five lines', value: w.lines.length, target: 5, format: 'n', reward: 60_000 },
+      { key: 'fleet10', title: 'Run ten vehicles', value: vehicles, target: 10, format: 'n', reward: 60_000 },
       { key: 'contract1', title: 'Complete a contract', value: this.done, target: 1, format: 'n', reward: 60_000 },
-      { key: 'lines5', title: 'Run five lines', value: w.lines.length, target: 5, format: 'n', reward: 80_000 },
-      { key: 'fleet10', title: 'Run ten vehicles', value: vehicles, target: 10, format: 'n', reward: 80_000 },
-      { key: 'cargo1k', title: 'Deliver 1,000 units of cargo', value: w.deliveredCargo, target: 1000, format: 'n', reward: 120_000 },
+      { key: 'cargo1k', title: 'Deliver 1,000 units of cargo', value: w.deliveredCargo, target: 1000, format: 'n', reward: 80_000 },
+      { key: 'line50k', title: 'Run a line that makes $50k in a month', value: lineBest, target: 50_000, format: 'money', reward: 80_000 },
+      { key: 'towns4', title: 'Serve four towns', value: served.size, target: 4, format: 'n', reward: 100_000 },
+      { key: 'month100k', title: 'Make $100k profit in a month', value: month, target: 100_000, format: 'money', reward: 100_000 },
+      { key: 'fleet20', title: 'Run 20 vehicles', value: vehicles, target: 20, format: 'n', reward: 100_000 },
       { key: 'towns5', title: 'Serve five towns', value: served.size, target: 5, format: 'n', reward: 120_000 },
-      { key: 'pax10k', title: 'Carry 10,000 passengers', value: w.delivered, target: 10_000, format: 'n', reward: 160_000 },
-      { key: 'contract5', title: 'Complete 5 contracts', value: this.done, target: 5, format: 'n', reward: 160_000 },
-      { key: 'value3m', title: 'Company worth $3M', value: w.companyValue(), target: 3_000_000, format: 'money', reward: 200_000 },
-      { key: 'cargo5k', title: 'Deliver 5,000 units of cargo', value: w.deliveredCargo, target: 5000, format: 'n', reward: 200_000 },
-      { key: 'townsAll', title: 'Serve every town', value: served.size, target: w.towns.length, format: 'n', reward: 250_000 },
-      { key: 'pax100k', title: 'Carry 100,000 passengers', value: w.delivered, target: 100_000, format: 'n', reward: 300_000 },
-      { key: 'value10m', title: 'Company worth $10M', value: w.companyValue(), target: 10_000_000, format: 'money', reward: 400_000 },
+      { key: 'pax10k', title: 'Carry 10,000 passengers', value: w.delivered, target: 10_000, format: 'n', reward: 120_000 },
+      { key: 'contract5', title: 'Complete 5 contracts', value: this.done, target: 5, format: 'n', reward: 120_000 },
+      { key: 'value5m', title: 'Company worth $5M', value: w.companyValue(), target: 5_000_000, format: 'money', reward: 150_000 },
+      { key: 'month250k', title: 'Make $250k profit in a month', value: month, target: 250_000, format: 'money', reward: 150_000 },
+      { key: 'fleet30', title: 'Run 30 vehicles', value: vehicles, target: 30, format: 'n', reward: 150_000 },
+      { key: 'cargo5k', title: 'Deliver 5,000 units of cargo', value: w.deliveredCargo, target: 5000, format: 'n', reward: 150_000 },
+      { key: 'pax25k', title: 'Carry 25,000 passengers', value: w.delivered, target: 25_000, format: 'n', reward: 150_000 },
+      { key: 'townsAll', title: 'Serve every town', value: served.size, target: w.towns.length, format: 'n', reward: 200_000 },
+      { key: 'value15m', title: 'Company worth $15M', value: w.companyValue(), target: 15_000_000, format: 'money', reward: 200_000 },
+      { key: 'contract20', title: 'Complete 20 contracts', value: this.done, target: 20, format: 'n', reward: 200_000 },
+      { key: 'pax100k', title: 'Carry 100,000 passengers', value: w.delivered, target: 100_000, format: 'n', reward: 200_000 },
+      { key: 'value40m', title: 'Company worth $40M', value: w.companyValue(), target: 40_000_000, format: 'money', reward: 200_000 },
     ];
+  }
+
+  /** How far this year's challenge has come. */
+  challengeValue(w: World): number {
+    const c = this.challenge;
+    if (!c) return 0;
+    if (c.kind === 'pax') return w.delivered - c.base;
+    if (c.kind === 'cargo') return w.deliveredCargo - c.base;
+    return Economy.operating(w.econ.year) + Economy.operating(w.econ.month);
+  }
+
+  /**
+   * 1 January: set a challenge for the new year from how the last one went, a little more each year,
+   * so a big company still has something to reach for. Passengers, profit and cargo take turns.
+   */
+  newYear(w: World, last: { year: number; riders: number; cargo: number; operating: number; income: number }): void {
+    const old = this.challenge;
+    if (old && !old.done) w.note(`The ${old.year} challenge was missed. A new one is set for ${last.year + 1}.`, 'info');
+    const year = last.year + 1;
+    const kinds: Challenge['kind'][] = ['pax', 'profit', 'cargo'];
+    const start = kinds.indexOf(old?.kind ?? 'cargo') + 1;
+    let kind: Challenge['kind'] = 'pax';
+    for (let i = 0; i < 3; i++) {
+      const k = kinds[(start + i) % 3];
+      if (k === 'cargo' && last.cargo < 100) continue;
+      kind = k;
+      break;
+    }
+    const nice = (x: number) => {
+      const step = x >= 1_000_000 ? 100_000 : x >= 100_000 ? 10_000 : x >= 10_000 ? 1000 : 100;
+      return Math.ceil(x / step) * step;
+    };
+    const reward = Math.min(300_000, Math.max(50_000, nice(last.income * 0.08)));
+    let target: number;
+    let title: string;
+    if (kind === 'pax') {
+      target = nice(Math.max(last.riders * 1.2, last.riders + 500));
+      title = `Carry ${target.toLocaleString('en-US')} passengers in ${year}`;
+    } else if (kind === 'cargo') {
+      target = nice(Math.max(last.cargo * 1.25, last.cargo + 200));
+      title = `Deliver ${target.toLocaleString('en-US')} units of cargo in ${year}`;
+    } else {
+      target = last.operating > 0 ? nice(Math.max(last.operating * 1.2, last.operating + 50_000)) : 50_000;
+      title = `Make ${money(target)} profit in ${year}`;
+    }
+    const base = kind === 'pax' ? w.delivered : kind === 'cargo' ? w.deliveredCargo : 0;
+    this.challenge = { year, kind, title, base, target, reward, done: false };
+  }
+
+  /** Pay the challenge the moment it is met. */
+  private checkChallenge(w: World): void {
+    const c = this.challenge;
+    if (!c || c.done || this.challengeValue(w) < c.target) return;
+    c.done = true;
+    w.econ.earn('contracts', c.reward);
+    w.note(`Challenge met: ${c.title}. Bonus ${money(c.reward)}.`, 'good');
+    w.events.push({ type: 'goal', key: `challenge${c.year}`, title: c.title, reward: c.reward, rank: null, challenge: true });
   }
 
   /** Latch goals that are reached, pay their bonus and announce them (and any new rank). */
   checkGoals(w: World): void {
+    this.checkChallenge(w);
     const before = this.rank();
     let r0 = before;
     for (const g of this.goals(w)) {
@@ -358,7 +443,7 @@ export class ContractDesk {
   }
 
   save(): unknown {
-    return { list: this.list, done: this.done, failed: this.failed, goalsDone: this.goalsDone, rng: this.rng.state, nextId: this.nextId, opened: this.opened };
+    return { list: this.list, done: this.done, failed: this.failed, goalsDone: this.goalsDone, rng: this.rng.state, nextId: this.nextId, opened: this.opened, challenge: this.challenge };
   }
 
   load(d: any): void {
@@ -369,6 +454,7 @@ export class ContractDesk {
     this.rng.state = d.rng;
     this.nextId = d.nextId;
     this.opened = d.opened ?? true;
+    this.challenge = d.challenge ?? null;
   }
 }
 

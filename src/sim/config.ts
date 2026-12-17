@@ -5,6 +5,8 @@ export const CONFIG = {
   monthSeconds: 30,
   startYear: 1950,
   startCash: 1_500_000,
+  /** Track, roads and stops count toward company worth at this share of what they cost. */
+  bookValue: 0.6,
   maxLoan: 3_000_000,
   loanStep: 250_000,
   interestPerYear: 0.05,
