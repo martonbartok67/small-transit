@@ -649,8 +649,11 @@ describe('guided opening and two-tap building', () => {
     const ext = planLink(w, 'rail', { kind: 'town', id: from }, { kind: 'town', id: to });
     expect(ext.extend).toBe(line.id);
     expect(ext.ok).toBe(true);
+    expect(line.name).toBe(`${w.towns[a].name} – ${w.towns[b].name}`);
     must(buildLink(w, ext));
     expect(line.stops.length).toBe(3);
+    // Extending renames the line after its new ends.
+    expect(line.name).toContain(w.towns[to].name);
     w.step(0.5);
     expect(w.progress.done).toBe(true);
   });
